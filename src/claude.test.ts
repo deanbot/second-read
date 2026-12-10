@@ -157,6 +157,61 @@ test("bashPosts finds posts behind wrappers, assignments and sh -c", () => {
   assert.equal(texts(`sudo -E -u someone -- env X=1 gh pr comment 1 -b "Past options"`)[0]?.[1], "Past options");
 });
 
+test("bashPosts finds the git commit behind a wrapper, whichever way its options' values are given", () => {
+  const message = [["this commit message", "Behind"]];
+  for (const command of [
+    // A value-taking letter at the end of a cluster takes the next word.
+    `env -iC ../other git commit -m "Behind"`,
+    `env -0u NAME git commit -m "Behind"`,
+    `sudo -nu someone git commit -m "Behind"`,
+    `sudo -ED ../other git commit -m "Behind"`,
+    // A value-taking long option takes the next word, in full or by a prefix that names only one.
+    `env --chdir ../other git commit -m "Behind"`,
+    `env --unset NAME git commit -m "Behind"`,
+    `env --argv0 name git commit -m "Behind"`,
+    `env --chd ../other git commit -m "Behind"`,
+    `sudo --chdir ../other git commit -m "Behind"`,
+    `sudo --user someone git commit -m "Behind"`,
+    `sudo --group staff --close-from 3 --prompt x git commit -m "Behind"`,
+    `sudo --role r --type t --other-user u --host h --chroot / --command-timeout 5 git commit -m "Behind"`,
+    `/usr/bin/time --output out.txt --format %e git commit -m "Behind"`,
+    `/usr/bin/env -iC ../other git commit -m "Behind"`,
+    `exec -a name git commit -m "Behind"`,
+    // Values given after "=", and options that take none, as before.
+    `env --chdir=../other --ignore-environment - NAME=1 git commit -m "Behind"`,
+    `sudo --preserve-env=PATH --login -- git commit -m "Behind"`,
+    `env --default-signal git commit -m "Behind"`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  assert.deepEqual(texts(`echo 5 | xargs --max-args 1 gh pr comment --body "Known text"`), [
+    ["the body of this comment", "Known text"],
+  ]);
+  assert.ok(texts(`xargs --replace gh pr comment 5 --body "Note: {}"`)[0]?.[1]?.includes(UNKNOWN));
+});
+
+test("bashPosts reads a command behind a wrapper option it doesn't know, or one env -S splits, as one it can't read", () => {
+  for (const command of [
+    `env -Z git commit -m "Behind"`,
+    `env --no-such-option git commit -m "Behind"`,
+    // A prefix of two long options, --debug and --default-signal, names neither.
+    `env --d ../other git commit -m "Behind"`,
+    `sudo -h git commit -m "Behind"`,
+    `sudo --ignore-environment=x gh pr comment 1 -b "Behind"`,
+    `nohup -x gh pr comment 1 -b "Behind"`,
+    // env -S makes its value the command, so what runs is read from a string env splits.
+    `env -S 'git commit -m Behind'`,
+    `env -iS x git commit -m "Behind"`,
+    `env --split-string='gh pr comment 1 -b Behind'`,
+  ]) {
+    const posts = texts(command);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]![1]!.includes(UNKNOWN), command);
+  }
+  // Nothing that could post is behind it, so there's nothing to refuse.
+  assert.deepEqual(texts(`sudo -Z ls -la`), []);
+});
+
 test("bashPosts reads text xargs adds as text the shell fills in", () => {
   assert.ok(texts(`xargs gh pr comment 5 --body < body.md`)[0]?.[1]?.includes(UNKNOWN));
   assert.ok(texts(`echo note | xargs -I{} gh pr comment 5 --body "Note: {}"`)[0]?.[1]?.includes(UNKNOWN));
