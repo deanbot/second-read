@@ -310,6 +310,13 @@ only when the command runs, such as `--body "$BODY"` or what `xargs` adds, can't
 denied. So is a release asset given as a glob, such as `dist/*.tgz`, whose files may not be there yet. Put the text
 in the command, or in a file and pass its path, and name each asset.
 
+A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`,
+`exec`, `command` and `nohup`, by name or path, with a value joined on, after `=`, or as the next word. Past an
+option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
+so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
+write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's
+value as `--name=value`, or for `env -S`, the command written out in full.
+
 ### The model check
 
 A post the word check passes then goes to a small model, which reads it beside what you typed in the conversation.

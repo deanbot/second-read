@@ -22,6 +22,8 @@ export interface Post {
   // A message git commit or git tag makes in the repository at `cwd`, which a repository whose remotes never leave
   // the machine checks when it's pushed rather than now.
   message?: boolean;
+  // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
+  unreadWrapper?: { wrapper: string; option: string };
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -45,7 +47,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words);
+    const words = unwrap(command.words, () => (state.steered = true));
     const name = basename(words[0] ?? "").replace(/\.exe$/i, "");
     const args = words.slice(1);
     const { stdin } = command;
@@ -53,11 +55,6 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
       state.steered = true;
     }
-    // A wrapper's option that can run the command in another folder: env -C or --chdir, sudo -D or --chdir, and
-    // sudo -i's login shell, which starts in the target's home. Any short option cluster with C, D or i counts, so a
-    // misread one means the message is checked now.
-    const wrappers = command.words.slice(0, Math.max(0, command.words.length - words.length));
-    if (wrappers.some((w) => /^-[A-Za-z]*[CDi]/.test(w) || /^--(chdir|login)\b/.test(w))) state.steered = true;
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;
@@ -73,6 +70,15 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       const script = args.join(" ");
       if (!script.includes(UNKNOWN)) posts.push(...scriptPosts(script, dir, home, written, state));
       else state.steered = true;
+    } else if (words[0] === UNREAD_POSTER) {
+      const [, wrapper, option] = words as [string, string, string];
+      posts.push({
+        where: "this command",
+        kind: "commit",
+        text: unknown(`what ${wrapper} ${option} runs`),
+        cwd: dir,
+        unreadWrapper: { wrapper, option },
+      });
     } else if (name === "gh") {
       posts.push(...ghPosts(args, stdin, dir, written));
     } else if (name === "git") {
@@ -93,72 +99,173 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   return posts;
 }
 
-// The command itself, past variable assignments and commands that run the one after them.
-function unwrap(words: string[]): string[] {
+// The options a command that runs another one takes, from its own documentation. Short options are letters:
+// `flags` take no value, `valued` take one joined on or as the next word, and `joined` take one only when it's joined
+// on, as in xargs -i{}. Long options are named without their dashes: `longValued` take one after "=" or as the next
+// word, and `longOptional` only after "=".
+interface Options {
+  flags: string;
+  valued: string;
+  joined?: string;
+  long: string[];
+  longValued: string[];
+  longOptional?: string[];
+  // A lone "-" is an option, as env's is, rather than the command.
+  dash?: boolean;
+}
+
+// GNU coreutils env and the BSDs' env, together.
+const ENV: Options = {
+  flags: "0iv",
+  valued: "uCSPLUa",
+  long: ["ignore-environment", "null", "debug", "list-signal-handling", "help", "version"],
+  longValued: ["unset", "chdir", "split-string", "argv0"],
+  longOptional: ["block-signal", "default-signal", "ignore-signal"],
+  dash: true,
+};
+
+// sudo 1.9. -h is both --help and --host with a value, so it's read as neither: a call that uses it is unread.
+const SUDO: Options = {
+  flags: "ABbEeHiKklNnPSsVv",
+  valued: "CDgpRrTtUu",
+  long: [
+    "askpass", "bell", "background", "edit", "set-home", "help", "login", "remove-timestamp", "reset-timestamp",
+    "list", "no-update", "non-interactive", "preserve-groups", "stdin", "shell", "version", "validate",
+  ],
+  longValued: [
+    "close-from", "chdir", "group", "host", "prompt", "chroot", "role", "command-timeout", "type", "other-user",
+    "user",
+  ],
+  longOptional: ["preserve-env"],
+};
+
+// GNU findutils xargs and the BSDs' xargs, together.
+const XARGS: Options = {
+  flags: "0oprtx",
+  valued: "adEILJnPRsS",
+  joined: "eil",
+  long: ["null", "open-tty", "interactive", "no-run-if-empty", "verbose", "exit", "show-limits", "help", "version"],
+  longValued: ["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"],
+  longOptional: ["eof", "replace", "max-lines"],
+};
+
+// bash's builtins and keyword, with GNU and BSD time.
+const WRAPPERS: Record<string, Options> = {
+  env: ENV,
+  sudo: SUDO,
+  xargs: XARGS,
+  command: { flags: "pvV", valued: "", long: [], longValued: [] },
+  builtin: { flags: "", valued: "", long: [], longValued: [] },
+  exec: { flags: "cl", valued: "a", long: [], longValued: [] },
+  nohup: { flags: "", valued: "", long: ["help", "version"], longValued: [] },
+  time: {
+    flags: "aplqvh",
+    valued: "fo",
+    long: ["append", "portability", "quiet", "verbose", "help", "version"],
+    longValued: ["format", "output"],
+  },
+};
+
+// The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
+// doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
+// called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
+// sudo -R, and sudo -i's login shell, which starts in the target's home.
+function unwrap(words: string[], moved: () => void = () => {}): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
-    const name = words[i];
-    if (name === "env") {
-      for (i++; i < words.length && (words[i]!.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)); i++) {
-        if (/^(-u|--unset|-C|--chdir)$/.test(words[i]!)) i++;
-      }
-    } else if (name === "command" || name === "exec" || name === "nohup" || name === "time" || name === "builtin") {
-      i++;
-      while (i < words.length && words[i]!.startsWith("-")) i++;
-    } else if (name === "sudo") {
-      i = pastOptions(words, i + 1, "ugChpUTrtDR");
-    } else if (name === "xargs") {
+    // A wrapper given by its path, such as /usr/bin/env, is the same wrapper.
+    const name = words[i] === undefined ? undefined : basename(words[i]!).replace(/\.exe$/i, "");
+    const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
+    if (options === undefined) return words.slice(i);
+    let replace: string | undefined;
+    let split = false;
+    const past = pastOptions(words, i + 1, options, (flag, value) => {
+      // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
+      if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
+      if (name === "env" && (flag === "C" || flag === "chdir")) moved();
+      if (name === "sudo" && ["D", "R", "i", "chdir", "chroot", "login"].includes(flag)) moved();
+      if (name !== "xargs") return;
+      if (flag === "I" || flag === "J") replace = value;
+      if (flag === "i" || flag === "replace") replace = value || "{}";
+    });
+    if (typeof past === "string") return unreadCommand(name!, past);
+    if (split) return unreadCommand(name!, "-S");
+    i = past;
+    if (name === "xargs") {
       // xargs adds arguments from its input, so the command's text is filled in only when it runs.
-      let replace: string | undefined;
-      i = pastOptions(words, i + 1,"adEILnPs", "eil", (flag, value) => {
-        if (flag === "I") replace = value;
-        if (flag === "i" || flag === "--replace") replace = value || "{}";
-      });
       const added = unknown("the arguments xargs adds");
       const rest = words.slice(i);
       if (replace === undefined) return [...rest, added];
       return rest.map((w) => (w.includes(replace!) ? w.split(replace!).join(added) : w));
-    } else {
-      return words.slice(i);
     }
   }
 }
 
-// The index past a command's options, as in `sudo -u someone`. `valued` names the short options that take a value,
-// and `joined` those that take one only when it's joined on, as in xargs -i{}.
+// A command past an option that hides where it starts is read as one that posts what it can't read, so the call is
+// refused unread, whatever words follow: a post can be anywhere in them, inside a script or a string. The words
+// carry the wrapper as written and the option, for a refusal that names them.
+function unreadCommand(wrapper: string, option: string): string[] {
+  return [UNREAD_POSTER, wrapper, option];
+}
+
+// The name unreadCommand gives a command it can't read, read as one whose whole text is unknown.
+const UNREAD_POSTER = unknown("a command second-read can't read");
+
+// The index past a command's options, as in `sudo -u someone`, or the option it doesn't know, as written.
 function pastOptions(
   words: string[],
   start: number,
-  valued: string,
-  joined = "",
+  options: Options,
   seen: (flag: string, value: string) => void = () => {},
-): number {
+): number | string {
   let i = start;
   for (; i < words.length && words[i]!.startsWith("-"); i++) {
     const word = words[i]!;
     if (word === "--") return i + 1;
+    if (word === "-") {
+      if (options.dash) continue;
+      return i;
+    }
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
-      seen(eq < 0 ? word : word.slice(0, eq), eq < 0 ? "" : word.slice(eq + 1));
+      const given = word.slice(2, eq < 0 ? undefined : eq);
+      const name = longName(given, options);
+      if (name === undefined) return word;
+      if (options.longValued.includes(name)) {
+        seen(name, eq < 0 ? (words[++i] ?? "") : word.slice(eq + 1));
+      } else if (options.longOptional?.includes(name)) {
+        seen(name, eq < 0 ? "" : word.slice(eq + 1));
+      } else if (eq >= 0) {
+        return word;
+      } else {
+        seen(name, "");
+      }
       continue;
     }
     for (let j = 1; j < word.length; j++) {
       const flag = word[j]!;
-      if (!valued.includes(flag)) {
-        if (joined.includes(flag) && j + 1 < word.length) {
-          seen(flag, word.slice(j + 1));
-          break;
-        }
-        seen(flag, "");
-        continue;
+      if (options.valued.includes(flag)) {
+        seen(flag, j + 1 < word.length ? word.slice(j + 1) : (words[++i] ?? ""));
+        break;
       }
-      const value = j + 1 < word.length ? word.slice(j + 1) : (words[++i] ?? "");
-      seen(flag, value);
-      break;
+      if (options.joined?.includes(flag)) {
+        seen(flag, word.slice(j + 1));
+        break;
+      }
+      if (!options.flags.includes(flag)) return word;
+      seen(flag, "");
     }
   }
   return i;
+}
+
+// A long option by its name or, as getopt_long takes them, by a prefix that names only one.
+function longName(given: string, options: Options): string | undefined {
+  const all = [...options.long, ...options.longValued, ...(options.longOptional ?? [])];
+  if (all.includes(given)) return given;
+  const matches = all.filter((name) => given !== "" && name.startsWith(given));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 // A file's text, or stdin's for "-". A name the shell fills in is kept as the text, so it's refused unread.
