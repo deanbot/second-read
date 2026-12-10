@@ -219,7 +219,8 @@ no remote at all, nothing written there goes out, so a finding would cost a rewr
 Two limits:
 
 - A local repository pushed onward is checked only if its own hooks run: a push into a bare repository on the
-  machine sends its commits unchecked, and a push from there goes out under that repository's hooks.
+  machine sends its commits unchecked, and a push from there goes out under that repository's hooks. Run
+  `second-read hooks install` in the bare repository too, and its `pre-push` checks every message it sends out.
 - A plain path counts as local even when it's on a network mount.
 
 ### A config folder of the guards' own

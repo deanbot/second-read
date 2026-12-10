@@ -526,6 +526,26 @@ test("a local-only repository's messages pass when they're made, and are all nam
   assert.equal(prePush(dir, "origin", backup, {}).status, 1);
 });
 
+test("a bare repository on the machine takes the hooks, and checks every message it pushes out", () => {
+  const dir = installed();
+  const bare = bareRemote(dir);
+  const installedThere = secondRead(bare, ["hooks", "install"]);
+  assert.equal(installedThere.status, 0, installedThere.stderr);
+  assert.match(readFileSync(join(bare, "hooks", "pre-push"), "utf8"), /Added by second-read/);
+  const made = (message: string) => run("git", ["commit", "-q", "--allow-empty", "-m", message], dir, "", byDefault);
+  assert.equal(made(`Port the parser from ${TERM}`).status, 0);
+  assert.equal(made("Clean up (#2)").status, 0);
+  assert.equal(made(`Notes on ${TERM}`).status, 0);
+  assert.equal(run("git", ["push", "-q", "origin", "main"], dir, "", byDefault).status, 0);
+
+  for (const url of ["https://example.com/example.git", "git@example.com:example/example.git"]) {
+    const input = `refs/heads/main ${head(dir)} refs/heads/main ${ZEROS}\n`;
+    const refused = secondRead(bare, ["hook", "hooks/pre-push", "public", url], input, byDefault);
+    assert.equal(refused.status, 1, url);
+    assert.equal(refused.stderr.match(/In the message of commit [0-9a-f]+:/g)?.length, 2, url);
+  }
+});
+
 test("a repository with a remote that leaves the machine is checked when a message is made, and when it's pushed", () => {
   const dir = installed();
   bareRemote(dir);
