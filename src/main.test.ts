@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadUserConfig } from "./config.ts";
-import { type Io, main } from "./main.ts";
+import { check } from "./checks.ts";
+import { type Io, main, report } from "./main.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "second-read-main-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -348,11 +349,37 @@ test("SECOND_READ_GUARD_CONFIG_DIR may be the account's own default folder, even
   const guard = () => ({ SECOND_READ_GUARD_CONFIG_DIR: join(home, ".config", "second-read") });
   const own = await run(argv, "", guard, { home, accountHome: home });
   assert.equal(own.code, 1, own.err);
-  assert.match(own.err, /private term +\(not shown\)/);
+  assert.match(own.err, /private term +"Port \[private term\]"/);
+  assert.doesNotMatch(own.err, /acme/i);
   // A folder there that isn't the account's own is in a repository like any other.
   const other = await run(argv, "", guard, { home });
   assert.equal(other.code, 2, other.err);
   assert.match(other.err, /SECOND_READ_GUARD_CONFIG_DIR is \S+, inside the repository at /);
+});
+
+test("a report that hides terms says nothing of a term's length, in its lines or its columns", () => {
+  const identity = { user: "example", home: "/Users/example", host: "example-laptop", tempDirs: [], emails: [] };
+  const rules = { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], userAllowedEmails: [] };
+  // The same sentences with a short term and a long one.
+  const reason = ([first, second]: [string, string]) => {
+    const term = `${first} ${second}`;
+    const texts = [
+      `Port ${term} and ${term} to the parser.\nNext line ~/notes/a.`,
+      `Port ${term} to ~/notes/plan.md today.`,
+      `Port ${first}\n${second} notes in ~/notes/b.`,
+    ];
+    const sections = texts.map((text, i) => ({
+      where: `text ${i}`,
+      text,
+      findings: check(text, { identity, rules: { ...rules, terms: [term] } }),
+    }));
+    return report(sections, "fix it", { hideTerms: [term] });
+  };
+  const short = reason(["Ab", "Cd"]);
+  assert.equal(short, reason(["Bluefinchwood", "Harborlightmeadow"]));
+  // A finding on a line with no term keeps its column.
+  assert.match(short, /\n {2}2:11 +home path/);
+  assert.match(short, /\n {2}1 +private term +"Port \[private term\] and \[private term\] to the parser\."/);
 });
 
 test("XDG_CONFIG_HOME and HOME have to be absolute, as SECOND_READ_CONFIG_DIR does", async () => {

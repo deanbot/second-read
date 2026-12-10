@@ -260,16 +260,62 @@ export const MASKED_TERM = "[private term]";
 // The text with every private term in it replaced, matched as the check matches them. It's for what second-read
 // itself prints into an agent's session, never for the text being checked.
 export function maskTerms(input: string, terms: string[]): string {
-  // Terms that overlap are masked as one, so no part of either is left between two masks.
+  let out = input;
+  for (const [start, end] of termRanges(input, terms).reverse()) out = out.slice(0, start) + MASKED_TERM + out.slice(end);
+  return out;
+}
+
+// Whether a private term is in a text, matched as the check matches them.
+export function hasTerm(input: string, terms: string[]): boolean {
+  return termRanges(input, terms).length > 0;
+}
+
+// Whether a private term is on any line the span from `start` to `end` is on. A column there is counted past the
+// term's own letters, so it would tell how long the term is.
+export function onTermLine(input: string, terms: string[], start: number, end: number): boolean {
+  const from = input.lastIndexOf("\n", start - 1) + 1;
+  const to = input.indexOf("\n", end) < 0 ? input.length : input.indexOf("\n", end);
+  return termRanges(input, terms).some(([s, e]) => s <= to && e >= from);
+}
+
+// Where the private terms are in a text, in order. Terms that overlap are one range, so no part of either is left
+// between two masks.
+function termRanges(input: string, terms: string[]): [number, number][] {
   const merged: [number, number][] = [];
   for (const { start, end } of termSpans(fold(input), terms).sort((a, b) => a.start - b.start)) {
     const last = merged.at(-1);
     if (last && start < last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
   }
-  let out = input;
-  for (const [start, end] of merged.reverse()) out = out.slice(0, start) + MASKED_TERM + out.slice(end);
-  return out;
+  return merged;
+}
+
+// How much of a line is shown on each side of a finding.
+const CONTEXT = 40;
+
+// The lines a private term's finding is on, with every term masked, for a report that mustn't print one: the writer
+// sees which words to change. Terms are found in the whole text, so one that runs past the lines shown is masked
+// whole, never cut in two. A long line is cut around the finding, with "…" where it was cut.
+export function maskedLine(input: string, terms: string[], start: number, end: number): string {
+  const from = input.lastIndexOf("\n", start - 1) + 1;
+  const to = input.indexOf("\n", end) < 0 ? input.length : input.indexOf("\n", end);
+  // The lines, masked, and where the finding sits in them.
+  let out = "";
+  let at = from;
+  let found: [number, number] | undefined;
+  for (const [s, e] of termRanges(input, terms)) {
+    if (e <= from || s >= to) continue;
+    out += input.slice(at, s);
+    if (found === undefined && s <= start && e >= end) found = [out.length, out.length + MASKED_TERM.length];
+    out += MASKED_TERM;
+    at = e;
+  }
+  out += input.slice(at, to);
+  // A finding that isn't a term is shown with its whole line.
+  found ??= [0, out.length];
+  const head = Math.max(0, found[0] - CONTEXT);
+  const tail = Math.min(out.length, found[1] + CONTEXT);
+  return `${head > 0 ? "…" : ""}${out.slice(head, tail)}${tail < out.length ? "…" : ""}`;
 }
 
 // The user's own addresses, whatever a repository allows: a pattern there such as "*@*.co.uk" or "*@gmail.com"

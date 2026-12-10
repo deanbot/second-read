@@ -3,11 +3,13 @@
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
-import { parseGh, postNames, postTexts, shortFlag } from "./gh.ts";
+import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
 import { output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
 
 export interface Post {
   where: string;
+  // Where the text goes, for a text read from a file: `where` without the file's path, which stays on the machine.
+  label?: string;
   kind: Kind;
   // Holds UNKNOWN where the shell fills the text in only when the command runs.
   text: string;
@@ -160,7 +162,13 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
       cwd: dir,
       name: true,
     })),
-    ...postTexts(post, reader(stdin, dir, written)).map(([where, text]) => ({ where, kind: post.kind, text, cwd: dir })),
+    ...postTexts(post, reader(stdin, dir, written)).map(([where, text, label]) => ({
+      where,
+      ...(label === undefined ? {} : { label }),
+      kind: post.kind,
+      text,
+      cwd: dir,
+    })),
   ];
 }
 
@@ -201,15 +209,18 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   method ??= fields.length > 0 || input !== undefined ? "POST" : "GET";
   if (method === "GET" || method === "HEAD") return [];
+  // The endpoint names where the request goes, as --repo does, and an --input file's path stays on the machine, so
+  // the label the model check reads has neither.
   const target = `gh api ${endpoint ?? ""}`.trim();
   const kind = apiKind(endpoint ?? "");
-  const texts: [string, string][] = [];
+  const texts: [where: string, text: string, label: string][] = [];
   for (const { field, typed } of fields) {
     const eq = field.indexOf("=");
     const key = eq < 0 ? field : field.slice(0, eq);
     if (eq < 0 || DESTINATION_KEYS.has(key)) continue;
     const value = field.slice(eq + 1);
-    texts.push([`the ${key} field of ${target}`, typed && value.startsWith("@") ? read(value.slice(1)) : value]);
+    const text = typed && value.startsWith("@") ? read(value.slice(1)) : value;
+    texts.push([`the ${key} field of ${target}`, text, `the ${key} field of this gh api request`]);
   }
   if (endpoint === "graphql") {
     const query = texts.find(([where]) => where.startsWith("the query field"))?.[1];
@@ -217,16 +228,19 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   if (input !== undefined) {
     const text = read(input);
-    const where = input === "-" ? `the body of ${target}` : `the body of ${target}, from ${input}`;
+    const from = input === "-" ? "" : `, from ${input}`;
+    const entry = (at: string, value: string) => {
+      texts.push([`${at}the body of ${target}${from}`, value, `${at}the body of this gh api request`]);
+    };
     let json: unknown;
     try {
       json = JSON.parse(text);
     } catch {
-      texts.push([where, text]);
+      entry("", text);
     }
-    if (json !== undefined) for (const [path, leaf] of leaves(json)) texts.push([`${path} in ${where}`, leaf]);
+    if (json !== undefined) for (const [path, leaf] of leaves(json)) entry(`${path} in `, leaf);
   }
-  return texts.map(([where, text]) => ({ where, kind, text, cwd: dir }));
+  return texts.map(([where, text, label]) => ({ where, label, kind, text, cwd: dir }));
 }
 
 function apiKind(endpoint: string): Kind {
@@ -304,8 +318,9 @@ function gitPosts(args: string[], stdin: Stdin | undefined, cwd: string, written
   const command = args[i];
   const options = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
   if (options === undefined) return [];
-  return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text]) => ({
+  return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text, label]) => ({
     where,
+    ...(label === undefined ? {} : { label }),
     kind: "commit",
     text,
     cwd: dir,
@@ -313,13 +328,15 @@ function gitPosts(args: string[], stdin: Stdin | undefined, cwd: string, written
 }
 
 // Each -m is a paragraph of the one message.
-function messages(args: string[], options: MessageOptions, read: (file: string) => string): [string, string][] {
+function messages(args: string[], options: MessageOptions, read: (file: string) => string): PostText[] {
   const paragraphs: string[] = [];
-  const texts: [string, string][] = [];
+  const texts: PostText[] = [];
   const take = (kind: string, value: string) => {
     if (kind === "message") paragraphs.push(value);
     else if (kind === "trailer") texts.push([`a trailer of ${options.where}`, value]);
-    else if (kind === "file") texts.push([value === "-" ? options.where : `${options.where}, from ${value}`, read(value)]);
+    else if (kind === "file") {
+      texts.push(value === "-" ? [options.where, read(value)] : [`${options.where}, from ${value}`, read(value), options.where]);
+    }
   };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
