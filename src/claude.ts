@@ -84,7 +84,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       state.steered = true;
     } else if (shell !== undefined) {
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
-      posts.push(...shellPosts(called, shell.options, shell.args, stdin, dir, home, written, state));
+      const expands = !!command.expands;
+      posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
@@ -231,7 +232,7 @@ const SHELLS: Record<string, ShellOptions[]> = {
 // Shells whose options and startup the parser doesn't read: one given an option or its input is one it can't read.
 const OTHER_SHELLS = new Set([
   "csh", "tcsh", "mksh", "lksh", "oksh", "pdksh", "loksh", "rksh", "pfksh", "ash", "yash", "posh", "hush", "fish",
-  "rc", "es", "elvish", "nu", "xonsh", "pwsh", "powershell",
+  "rc", "es", "elvish", "nu", "xonsh", "pwsh", "powershell", "osh", "ysh",
 ]);
 
 // Multi-call binaries whose first word is a shell, as in busybox sh -c '…'.
@@ -242,7 +243,7 @@ function shellOf(name: string, args: string[]): { options: ShellOptions[] | unde
   if (MULTI_CALL.has(name) && args[0] !== undefined && /^(a|ba|h|da|z|k)?sh$/.test(commandName(args[0]))) {
     return { options: undefined, args: args.slice(1) };
   }
-  const base = name.replace(/-?\d+(\.\d+)*$/, "");
+  const base = name.replace(/-static$/, "").replace(/-?\d+(\.\d+)*$/, "");
   if (Object.hasOwn(SHELLS, base)) return { options: SHELLS[base], args };
   if (OTHER_SHELLS.has(base)) return { options: undefined, args };
   return undefined;
@@ -254,7 +255,7 @@ type ShellScan =
   | { unread: string }
   | { unread?: undefined; at: number; command: boolean; input: boolean; startup: boolean; trace: string[] };
 
-function scanShell(options: ShellOptions, args: string[]): ShellScan {
+function scanShell(options: ShellOptions, args: string[], expands: boolean): ShellScan {
   const trace: string[] = [];
   let command = false;
   let input = false;
@@ -262,6 +263,8 @@ function scanShell(options: ShellOptions, args: string[]): ShellScan {
   let i = 0;
   for (; i < args.length; i++) {
     const word = args[i]!;
+    // Brace expansion or a glob can turn one word into several, options among them, the script after -c too.
+    if (expands && EXPANDS.test(word)) return { unread: word };
     // A word with a part the shell fills in may split into an option, or several, wherever that part is. After -c, one
     // that doesn't start as an option is read as the script, which is read as one the shell fills in.
     if (word.includes(UNKNOWN)) {
@@ -337,8 +340,8 @@ function scanShell(options: ShellOptions, args: string[]): ShellScan {
 }
 
 // How the shells a name may be read its words, or the first word they read differently or can't read past.
-function scanShells(candidates: ShellOptions[], args: string[]): ShellScan {
-  const scans = candidates.map((options) => scanShell(options, args));
+function scanShells(candidates: ShellOptions[], args: string[], expands: boolean): ShellScan {
+  const scans = candidates.map((options) => scanShell(options, args, expands));
   const unread = scans.find((s) => s.unread !== undefined);
   if (unread !== undefined) return unread;
   const read = scans as Exclude<ShellScan, { unread: string }>[];
@@ -352,6 +355,9 @@ function scanShells(candidates: ShellOptions[], args: string[]): ShellScan {
   }
   return { ...first, startup: read.some((s) => s.startup) };
 }
+
+// Characters that start brace expansion or a glob, when they're not quoted.
+const EXPANDS = /[*?[{]/;
 
 // A script file's path that names the shell's own input, or another of its open files, which the shell reads as the
 // script: "input" for standard input, "other" for another file descriptor.
@@ -371,6 +377,7 @@ function shellPosts(
   candidates: ShellOptions[] | undefined,
   args: string[],
   stdin: Stdin | undefined,
+  expands: boolean,
   dir: string,
   home: string,
   written: Written,
@@ -379,12 +386,15 @@ function shellPosts(
   if (candidates === undefined) {
     // A shell the parser doesn't read is left alone only when it's given a script file, and nothing else.
     const file = args[0];
-    if (file === undefined || /^[-+]/.test(file) || file.includes(UNKNOWN) || inputPath(file, dir) !== undefined) {
+    if (
+      file === undefined || /^[-+]/.test(file) || file.includes(UNKNOWN) || (expands && EXPANDS.test(file)) ||
+      inputPath(file, dir) !== undefined
+    ) {
       return [unreadShell(shell, args[0] ?? "", dir)];
     }
     return [];
   }
-  const scan = scanShells(candidates, args);
+  const scan = scanShells(candidates, args, expands);
   if (scan.unread !== undefined) return [unreadShell(shell, scan.unread, dir)];
   if (scan.startup) state.steered = true;
   const i = scan.at;

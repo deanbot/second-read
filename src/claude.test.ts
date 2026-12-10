@@ -353,6 +353,7 @@ test("bashPosts reads each shell's options as that shell does", () => {
     `rbash -c 'git commit -m M'`,
     `ksh93 -c 'git commit -m M'`,
     `zsh-5.9 -c 'git commit -m M'`,
+    `bash-static -c 'git commit -m M'`,
   ]) {
     assert.deepEqual(texts(command), message, command);
   }
@@ -390,6 +391,14 @@ test("bashPosts reads a word the shell fills in before a shell's script as one i
   for (const command of [`bash $D/x.sh`, `bash "$D"/x.sh`, `bash "$HOME"/x.sh`, `tcsh $D/x.csh`, `bash -s $X`]) {
     assert.ok(unreadShell(command) !== undefined, command);
   }
+  // So may an unquoted brace expansion or glob, the script after -c included.
+  for (const command of [`bash {-c,'git commit -m M'}`, `bash *`, `bash -c *`, `bash ./x?.sh`, `tcsh *.csh`]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  // Quoted, they're text.
+  assert.deepEqual(texts(`bash -c '{ git commit -m M; }'`), [["this commit message", "M"]]);
+  assert.deepEqual(texts(`{ bash -c 'git commit -m "[M]"'; }`), [["this commit message", "[M]"]]);
+  assert.deepEqual(texts(`bash './x*.sh'`), []);
   // A path written out is a script file, and after -b, zsh's end of options, so is -c.
   assert.deepEqual(texts(`bash ./x.sh`), []);
   assert.deepEqual(texts(`zsh -b -c 'git commit -m M'`), []);
@@ -437,6 +446,9 @@ test("bashPosts reads a shell's input as the redirections leave it", () => {
 
 test("bashPosts reads a plain echo with a backslash as printing text it doesn't know", () => {
   assert.ok(unreadInput(`echo 'echo ok\\ngit commit -m M' | bash`) !== undefined);
+  // zsh's echo drops a lone "-" before its text, and bash's prints it.
+  assert.ok(unreadInput(`echo - 'git commit -m M' | bash`) !== undefined);
+  assert.ok(unreadInput(`echo -n - 'git commit -m M' | bash`) !== undefined);
   assert.deepEqual(texts(`echo -e 'echo ok\\ngit commit -m M' | bash`), [["this commit message", "M"]]);
   assert.deepEqual(texts(`echo -E "git commit -m 'M\\t'" | bash`), [["this commit message", "M\\t"]]);
 });
@@ -447,6 +459,8 @@ test("bashPosts reads a shell it doesn't know the options of as one it can't rea
     `mksh -c 'git commit -m M'`,
     `busybox sh -c 'git commit -m M'`,
     `echo 'git commit -m M' | fish`,
+    `osh -c 'git commit -m M'`,
+    `ysh -c 'git commit -m M'`,
     `csh /dev/stdin`,
   ]) {
     assert.ok(unreadShell(command) !== undefined, command);
