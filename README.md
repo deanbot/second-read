@@ -11,6 +11,10 @@ revisions, and a commit is public until the history is rewritten.
 second-read reads what's about to go out and stops it when it finds something private. It doesn't rewrite your text.
 It refuses, names what it found, and leaves the fix to you or your agent.
 
+What it catches is meant to be fixed by whoever wrote it, so a refusal names the fix: the words to change and where
+they are, without printing a private term. A check that couldn't run says so, and never reads as a finding about
+the text.
+
 > **Status:** early. The check, the git and `gh` guards and the Claude Code plugin with its model check run; other
 > agent adapters and the sweep are planned.
 > [PLAN.md](./PLAN.md) is the design.
@@ -202,9 +206,9 @@ settings:
 - **What reads it:** only `commit-msg`, `pre-push` and the shim. `second-read check` and the plugin's hooks keep
   reading `SECOND_READ_CONFIG_DIR`, and the plugin its `config_dir` option.
 - **What a guard prints:** while it's set, the guard's report goes into the session, so it never names a private
-  term, as the plugin's deny reasons don't. A term's finding gives its line, column and rule, with `(not shown)` in
-  place of the text, and a term anywhere else, in a branch's name, a file's name, a path or an error, reads
-  `[private term]`. Unset, a guard prints what it found, for you at your terminal.
+  term, as the plugin's deny reasons don't. A term's finding gives its line, column and rule, and the line itself
+  with each term as `[private term]`, and a term anywhere else, in a branch's name, a file's name, a path or an
+  error, reads `[private term]` too. Unset, a guard prints what it found, for you at your terminal.
 - **The rules:** the same as `SECOND_READ_CONFIG_DIR`'s, since a repository's settings can set it too. The folder
   has to hold a `config.toml`, the path has to be absolute or start with `~`, and it can't be inside a git
   repository, unless it's your account's own default folder. If any is wrong, every guard refuses until it's fixed;
@@ -278,13 +282,21 @@ A reason about the work, such as a bug, a release or a code style you prefer, is
 - **What it sends:** your typed turns, newest first, up to 60,000 characters, and the post's text apart from file
   contents. It runs `claude -p` with no tools, so they go only to the model provider your session already uses, and
   each check counts toward your usage limit or API billing.
-- **When it fails:** a timeout (90 seconds), a crash, or an answer it can't read refuses the post, and the reason
-  says why. So does a conversation it can't read, such as a turn you typed whose text it can't find. A crash within
-  a few seconds, such as an overloaded API, is tried once more first. Once your account reaches its usage limit,
-  every post is refused until the limit resets or you turn the model check off.
+- **What it judges:** only what's posted: a title, a body, a body file's contents, a comment, a message. Never what
+  stays on your machine: a body file's path, `--repo`, a `gh api` endpoint or other flags. The session's own work,
+  its edits, tool calls and their results, isn't sent.
+- **What it refuses:** a finding counts only when the words the model quotes are in the post, and the refusal quotes
+  the post's own line that holds them, so the writer knows what to change. When the model flags a post without
+  quoting it, it's asked once more; if it still quotes nothing from the post, the post goes on.
+- **When it fails:** a timeout (90 seconds, both askings together), a crash, or an answer it can't read refuses the
+  post, and the reason says why, and that there's nothing in the text to change. So does a conversation it can't
+  read, such as a turn you typed whose text it can't find. A crash within a few seconds, such as an overloaded API,
+  is tried once more first. Once your account reaches its usage limit, every post is refused until the limit resets
+  or you turn the model check off.
 - **What it misses:** a reason you gave earlier than the 60,000 characters, or before a compaction or `/clear`. A
-  paraphrase the model doesn't spot. Text you pasted from elsewhere can try to steer it. A message from another
-  session that quotes you: what you typed there is the sending session's to check, with its own guards.
+  paraphrase the model doesn't spot, or flags without quoting words from the post. Text you pasted from elsewhere
+  can try to steer it. A message from another session that quotes you: what you typed there is the sending
+  session's to check, with its own guards.
 
 To turn it off, or pick another model than `haiku`, change second-read's **Model check** or **Model check's model**
 in `/config`, or in `/plugin` under second-read. The word check keeps running either way.
@@ -292,8 +304,10 @@ in `/config`, or in `/plugin` under second-read. The word check keeps running ei
 ### What the plugin tells Claude
 
 A deny reason goes into the session, so it never names one of your private terms. A term's finding gives its line,
-column and rule, with `(not shown)` in place of the text, and a term anywhere else in the reason, such as inside a
-path, a file name or the model check's answer, reads `[private term]`. Claude can still find the spot and fix it.
+column and rule, and the line itself with each term as `[private term]`, which says nothing of the term's length:
+`"We keep [private term] true."`. A long line is cut around the term, with `…`. A term anywhere else in the reason,
+such as inside a path, a file name or the model check's answer, reads `[private term]` too. Claude can still find
+the words and fix them.
 The reason is all that's masked: the post itself is checked as it is, and never changed.
 
 ### A config folder of the plugin's own

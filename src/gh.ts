@@ -335,18 +335,22 @@ export function shortFlag(
   return { name: `-${arg[j]}`, value: arg.slice(arg[j + 1] === "=" && j + 2 < arg.length ? j + 2 : j + 1) };
 }
 
+// A text a posting command sends: where it goes, the text, and for a text read from a file, where it goes without
+// the file's path, which stays on the machine.
+export type PostText = [where: string, text: string, label?: string];
+
 // Each text a posting gh command sends, with where it goes. `read` gives a body file's text, "-" being stdin.
-export function postTexts(post: GhPost, read: (file: string) => string): [string, string][] {
+export function postTexts(post: GhPost, read: (file: string) => string): PostText[] {
   const noun = post.noun;
   return [
-    ...post.title.map((t): [string, string] => [`the ${post.titleName} of ${noun}`, t]),
-    ...post.body.map((t): [string, string] => [`the ${post.bodyName} of ${noun}`, t]),
-    ...post.bodyFiles.map((f): [string, string] => [
-      f === "-" ? `the ${post.fileName} of ${noun}` : `the ${post.fileName} of ${noun}, from ${f}`,
-      read(f),
-    ]),
-    ...post.emails.map((t): [string, string] => [`the author email of ${noun}`, t]),
-    ...post.labels.map((t): [string, string] => [`the label of an asset of ${noun}`, t]),
+    ...post.title.map((t): PostText => [`the ${post.titleName} of ${noun}`, t]),
+    ...post.body.map((t): PostText => [`the ${post.bodyName} of ${noun}`, t]),
+    ...post.bodyFiles.map((f): PostText => {
+      const label = `the ${post.fileName} of ${noun}`;
+      return f === "-" ? [label, read(f)] : [`${label}, from ${f}`, read(f), label];
+    }),
+    ...post.emails.map((t): PostText => [`the author email of ${noun}`, t]),
+    ...post.labels.map((t): PostText => [`the label of an asset of ${noun}`, t]),
   ];
 }
 

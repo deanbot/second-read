@@ -68,14 +68,18 @@ const bash = (command: string) => ({ tool_name: "Bash", tool_input: { command, d
 // The same change, written once with the made-up user's private project in it and once without.
 const LEAKY = `Moves the cache, so ${TERM} can share it.`;
 const CLEAN = "Moves the cache to the config folder.";
+// What the made-up model flags in "private" mode, from the made-up user's turn.
+const FAMILY = "Moves the cache before a family visit.";
+// A term's finding shows its line, with the term masked.
+const MASKED = /private term\s+"Moves the cache, so \[private term\] can share it\."/;
 
 test("the hook denies a gh post with a private term, and lets the same post without it through", () => {
   const command = (body: string) => `gh pr create --title "Move the cache" --body "$(cat <<'EOF'\n${body}\nEOF\n)"`;
   const denied = hook(bash(command(LEAKY)));
   assert.ok(denied.denied);
   assert.match(denied.reason, /1 finding in the body of this pull request/);
-  // The reason goes into the session, so it says where the term is without naming it.
-  assert.match(denied.reason, /1:21\s+private term\s+\(not shown\)/);
+  // The reason goes into the session, so it shows the line to change with the term masked.
+  assert.match(denied.reason, /1:21\s+private term\s+"Moves the cache, so \[private term\] can share it\."/);
   assert.doesNotMatch(denied.reason, new RegExp(TERM));
   assert.deepEqual(hook(bash(command(CLEAN))), { denied: false, reason: "" });
 });
@@ -232,15 +236,81 @@ test("the model check runs once for a post the word check passes, and never for 
 
 test("the model check refuses what it flags, and anything it can't judge", () => {
   fake.mode("private");
-  const flagged = hook(prBody("Moves the cache before a family visit.")).reason;
+  const flagged = hook(prBody(FAMILY)).reason;
   assert.match(flagged, /the model check found what the user said in private[^]*"before my sister visits"/);
   fake.mode("fail");
-  assert.match(hook(prBody(CLEAN)).reason, /the model check failed[^]*529 overloaded[^]*model_check option/);
+  assert.match(hook(prBody(CLEAN)).reason, /the model check couldn't run[^]*529 overloaded[^]*model_check option/);
   assert.equal(fake.calls().length, 2);
   fake.mode("malformed");
-  assert.match(hook(prBody(CLEAN)).reason, /the model check failed[^]*wasn't JSON/);
+  assert.match(hook(prBody(CLEAN)).reason, /the model check couldn't run[^]*wasn't JSON/);
   fake.mode("clean");
-  assert.match(hook({ ...prBody(CLEAN), transcript_path: join(scratch, "missing.jsonl") }).reason, /model check failed/);
+  assert.match(hook({ ...prBody(CLEAN), transcript_path: join(scratch, "missing.jsonl") }).reason, /model check couldn't run/);
+});
+
+test("the model check judges only what is posted, never a body file's path, --repo or other flags", () => {
+  fake.mode("reads-post");
+  // A body file in a scratch folder under the home folder, and one in the system's temp folder.
+  const drafts = join(home, "scratchpad", "drafts");
+  mkdirSync(drafts, { recursive: true });
+  const files = [join(drafts, "body.md"), join(scratch, "body.md")];
+  const said = "Moves the cache before my sister visits.";
+  for (const file of files) {
+    const commands = [
+      `gh issue create --repo example/repo --title "Move the cache" --label bug --body-file ${file}`,
+      `git commit -q -F ${file}`,
+      `gh api repos/example/repo/issues --input ${file}`,
+    ];
+    for (const command of commands) {
+      writeFileSync(file, `${CLEAN}\n`);
+      assert.equal(hook(bash(command)).denied, false, command);
+      const input = fake.calls()[0]!.input;
+      for (const part of [home, scratch, "scratchpad", "drafts", "body.md", "example/repo", "--label"]) {
+        assert.ok(!input.includes(part), `${command}: ${part} in ${input}`);
+      }
+      assert.ok(input.includes(CLEAN), command);
+      writeFileSync(file, `${said}\n`);
+      const { reason } = hook(bash(command));
+      assert.match(reason, /the model check found what the user said[^]*"Moves the cache before my sister visits\."/, command);
+      fake.mode("reads-post");
+    }
+  }
+  // The word check's own refusal still says which file to fix.
+  writeFileSync(files[0]!, `${LEAKY}\n`);
+  assert.match(hook(bash(`gh issue create -t "Move the cache" -F ${files[0]}`)).reason, /the body of this issue, from .*body\.md/);
+  fake.mode("clean");
+});
+
+test("a one-line status message the model flags without quoting any of it goes on", () => {
+  fake.mode("flagged");
+  assert.equal(hook(bash(`git commit -m "README.md: #7 in review"`)).denied, false);
+  assert.equal(fake.calls().length, 2);
+  fake.mode("clean");
+});
+
+test("a clean post goes on even when the session's recent edits hold a sentence the model would flag", () => {
+  // The session wrote a fixture, then posts a description that says nothing of it.
+  const session = join(scratch, "edits.jsonl");
+  const fixture = "Bluefinch's notes, chapter 3";
+  const edit = { type: "tool_use", id: "t-edit", name: "Write", input: { file_path: "src/fixture.txt", content: fixture } };
+  writeFileSync(
+    session,
+    transcript([USER_TURN]) +
+      [
+        { type: "assistant", message: { role: "assistant", content: [edit] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-edit", content: fixture }] } },
+      ].map((e) => JSON.stringify(e)).join("\n") + "\n",
+  );
+  const description = "Adds tests for the parser's chapter headings.";
+  const call = { ...bash(`gh pr edit 5 --body-file - <<'EOF'\n${description}\nEOF`), transcript_path: session };
+  fake.mode("elsewhere");
+  assert.equal(hook(call).denied, false);
+  const calls = fake.calls();
+  assert.equal(calls.length, 2);
+  for (const { input } of calls) {
+    assert.ok(!input.includes("Bluefinch"), input);
+    assert.deepEqual(JSON.parse(input).post, [{ where: "the body of this pull request", text: `${description}\n` }]);
+  }
+  fake.mode("clean");
 });
 
 test("a session only other sessions direct posts with no model check, and the word check still runs", () => {
@@ -251,7 +321,7 @@ test("a session only other sessions direct posts with no model check, and the wo
   writeFileSync(directed, `${transcript([])}${JSON.stringify(peer)}\n${JSON.stringify(skill)}\n`);
   const call = (body: string) => ({ ...prBody(body), transcript_path: directed });
   assert.equal(hook(call(CLEAN)).denied, false);
-  assert.match(hook(call(LEAKY)).reason, /private term\s+\(not shown\)/);
+  assert.match(hook(call(LEAKY)).reason, MASKED);
   assert.match(hook({ ...bash(`git commit -m "Move ${TERM}"`), transcript_path: directed }).reason, /private term/);
   assert.match(hook({ ...prBody("See ~/notes for the billing page."), transcript_path: directed }).reason, /home path/);
   assert.equal(fake.calls().length, 0);
@@ -261,7 +331,7 @@ test("a session only other sessions direct posts with no model check, and the wo
   assert.equal(hook({ ...call(CLEAN), prompt_id: "prompt-peer" }).denied, false);
   // Once the user types a turn, the model checks the post again.
   writeFileSync(directed, `${readFileSync(directed, "utf8")}${transcript([USER_TURN])}`);
-  assert.match(hook(call(CLEAN)).reason, /the model check found what the user said in private/);
+  assert.match(hook(call(FAMILY)).reason, /the model check found what the user said in private/);
   assert.deepEqual(JSON.parse(fake.calls()[0]!.input).user_turns, [USER_TURN]);
   fake.mode("clean");
 });
@@ -280,7 +350,7 @@ test("the model check reads no file a GitHub tool writes, and is skipped when it
   assert.equal(hook(prBody(CLEAN), undefined, { CLAUDE_PLUGIN_OPTION_MODEL_CHECK: "false" }).denied, false);
   assert.equal(hook(prBody(CLEAN), undefined, { SECOND_READ_JUDGING: "1" }).denied, false);
   assert.equal(fake.calls().length, 0);
-  assert.equal(hook(prBody(CLEAN), undefined, { CLAUDE_PLUGIN_OPTION_MODEL: "sonnet" }).denied, true);
+  assert.equal(hook(prBody(FAMILY), undefined, { CLAUDE_PLUGIN_OPTION_MODEL: "sonnet" }).denied, true);
   const args = fake.calls()[0]!.args;
   assert.equal(args[args.indexOf("--model") + 1], "sonnet");
   fake.mode("clean");
@@ -328,7 +398,8 @@ test("with config_dir set, the hook reads that folder, while check run by the se
   fake.mode("clean");
   assert.equal(hook(prBody(LEAKY), undefined, session).denied, false);
   const withOption = { ...session, CLAUDE_PLUGIN_OPTION_CONFIG_DIR: own };
-  assert.match(hook(prBody(LEAKY), undefined, withOption).reason, /1 finding in the body[^]*private term\s+\(not shown\)/);
+  assert.match(hook(prBody(LEAKY), undefined, withOption).reason, /1 finding in the body/);
+  assert.match(hook(prBody(LEAKY), undefined, withOption).reason, MASKED);
   const checked = spawnSync(process.execPath, [cli, "check"], {
     cwd: scratch,
     input: LEAKY,
@@ -372,6 +443,7 @@ test("no reason the hook gives names a private term, wherever the term turns up"
     bash(`gh pr comment 5 --body "Saved to ~/${TERM}/notes"`),
     bash(`gh pr comment 5 --body "Write to ops@${TERM}.dev"`),
     bash(`gh pr comment 5 --body "Moves ExamplePrivateProject and ｅｘａｍｐｌｅ-private-project"`),
+    bash(`gh pr comment 5 --body "First.\nSee the Example Private\nProject notes, and ${"a long line ".repeat(9)}example private project."`),
     bash(`gh pr comment 5 --body-file ${TERM}/leaky.md`),
     bash(`gh pr comment 5 --body-file ${TERM}/missing.md`),
     bash(`gh pr comment 5 --body "$(./${TERM}/notes)"`),
@@ -384,7 +456,7 @@ test("no reason the hook gives names a private term, wherever the term turns up"
     assert.match(reason, /\[private term\]|\(not shown\)/, reason);
   }
   fake.mode("quotes-term");
-  const judged = hook(prBody(CLEAN)).reason;
+  const judged = hook(prBody("Ships before the launch.")).reason;
   assert.match(judged, /the model check found[^]*before the \[private term\] launch/);
   fake.mode("clean");
 });
@@ -404,7 +476,7 @@ test("a term is masked before a value is quoted, so an escaped newline or backsl
     assert.doesNotMatch(reason, /example/i, reason);
   }
   fake.mode("quotes-term-across-lines");
-  const judged = hook(prBody(CLEAN)).reason;
+  const judged = hook(prBody("Ships before the launch.")).reason;
   assert.match(judged, /carries what the user said: "the \[private term\] launch"/, judged);
   assert.doesNotMatch(judged, /example/i, judged);
   fake.mode("clean");
@@ -425,7 +497,7 @@ test("the hook refuses a SECOND_READ_CONFIG_DIR inside a repository, wherever a 
   assert.equal(hook(bash(`ls -la`), undefined, inRepo).denied, false);
   // config_dir, which no repository can set, takes the hook past it.
   assert.equal(hook(prBody(LEAKY), undefined, { ...inRepo, CLAUDE_PLUGIN_OPTION_CONFIG_DIR: own }).denied, true);
-  assert.match(hook(prBody(LEAKY), undefined, { ...inRepo, CLAUDE_PLUGIN_OPTION_CONFIG_DIR: own }).reason, /\(not shown\)/);
+  assert.match(hook(prBody(LEAKY), undefined, { ...inRepo, CLAUDE_PLUGIN_OPTION_CONFIG_DIR: own }).reason, MASKED);
 });
 
 test("a reason the hook can't mask, since the terms can't be read, gives only why", () => {

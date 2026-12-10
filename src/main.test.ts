@@ -348,7 +348,8 @@ test("SECOND_READ_GUARD_CONFIG_DIR may be the account's own default folder, even
   const guard = () => ({ SECOND_READ_GUARD_CONFIG_DIR: join(home, ".config", "second-read") });
   const own = await run(argv, "", guard, { home, accountHome: home });
   assert.equal(own.code, 1, own.err);
-  assert.match(own.err, /private term +\(not shown\)/);
+  assert.match(own.err, /private term +"Port \[private term\]"/);
+  assert.doesNotMatch(own.err, /acme/i);
   // A folder there that isn't the account's own is in a repository like any other.
   const other = await run(argv, "", guard, { home });
   assert.equal(other.code, 2, other.err);

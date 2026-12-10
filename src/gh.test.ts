@@ -91,7 +91,8 @@ test("parseGh reads a merge commit's subject and body", () => {
     [
       ["the subject of this merge commit", "Subject"],
       ["the body of this merge commit", "Body"],
-      ["the body of this merge commit, from msg.md", "From the file"],
+      // A file's path is part of where the text comes from, never of where it goes.
+      ["the body of this merge commit, from msg.md", "From the file", "the body of this merge commit"],
     ],
   );
 });
@@ -107,7 +108,8 @@ test("parseGh reads a merge commit's author email, in each spelling", () => {
   assert.deepEqual(author(["--match-head-commit", "abc123", "--squash"]), []);
 });
 
-const texts = (args: string[], read = (file: string) => `From ${file}`) => postTexts(parseGh(args)!, read);
+const texts = (args: string[], read = (file: string) => `From ${file}`) =>
+  postTexts(parseGh(args)!, read).map(([where, text]) => [where, text]);
 
 const names = (args: string[], glob = (pattern: string) => [`Matches ${pattern}`]) => postNames(parseGh(args)!, glob);
 
