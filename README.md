@@ -199,7 +199,8 @@ no remote at all, nothing written there goes out, so a finding would cost a rewr
 - **What the plugin still checks now:** a commit or tag message in a call that could change the remotes or point git
   at another repository before the commit runs, since the plugin reads the remotes first: `git remote`, `config`,
   `init`, `clone`, `submodule` or `worktree` in the same call, `-c`, `--git-dir` or another option before the
-  command, a `GIT_*` variable, or a `cd` or `-C` to a folder the shell fills in.
+  command, a `GIT_*` variable, a `cd` or `-C` to a folder the shell fills in, or a wrapper that changes folder
+  (`env -C`, `sudo -D`, `sudo -i`).
 - **What counts as leaving:** every fetch and push URL git would use, with `insteadOf` and `pushInsteadOf` applied.
   Anything but a plain path or a `file://` URL with no host leaves: `https://`, `ssh://`, `git@example.com:…`, a
   host alias such as `example:repo.git`, a `transport::` URL, or a network path such as `//server/share`. A URL that

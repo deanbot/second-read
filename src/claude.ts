@@ -51,6 +51,11 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
       state.steered = true;
     }
+    // A wrapper's option that can run the command in another folder: env -C or --chdir, sudo -D or --chdir, and
+    // sudo -i's login shell, which starts in the target's home. Any short option cluster with C, D or i counts, so a
+    // misread one means the message is checked now.
+    const wrappers = command.words.slice(0, Math.max(0, command.words.length - words.length));
+    if (wrappers.some((w) => /^-[A-Za-z]*[CDi]/.test(w) || /^--(chdir|login)\b/.test(w))) state.steered = true;
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;

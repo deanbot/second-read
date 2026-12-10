@@ -127,6 +127,12 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `git -c remote.origin.url=https://example.com/x.git commit -m "${LEAKY}"`,
     `cd "$TARGET" && git commit -m "${LEAKY}"`,
     `git -C "$TARGET" commit -m "${LEAKY}"`,
+    `env -C ../public git commit -m "${LEAKY}"`,
+    `env --chdir=../public git commit -m "${LEAKY}"`,
+    `env -C../public git commit -m "${LEAKY}"`,
+    `sudo -D ../public git commit -m "${LEAKY}"`,
+    `sudo --chdir=../public git commit -m "${LEAKY}"`,
+    `sudo -i git commit -m "${LEAKY}"`,
   ]) {
     assert.equal(at(command).denied, true, command);
   }
