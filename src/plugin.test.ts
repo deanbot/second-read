@@ -117,8 +117,9 @@ test("a commit or tag message in a local-only repository with second-read's pre-
   git("remote", "set-url", "--add", "--push", "backup", `file://${join(scratch, "mirror.git")}`);
   assert.equal(at(`git -C . commit -m "${LEAKY}"`).denied, false);
   assert.equal(fake.calls().length, 0);
-  // Anything else in the call is checked as before: here, the model check on the pull request.
-  assert.equal(at(`git commit -m "${CLEAN}" && gh pr create -t "Move the cache" -b "${CLEAN}"`).denied, true);
+  // Anything else in the call is checked as before: here, the model check on the pull request, whose quote is in it.
+  const pr = `gh pr create -t "Move the cache" -b "Moves the cache before a family visit."`;
+  assert.equal(at(`git commit -m "${CLEAN}" && ${pr}`).denied, true);
   fake.mode("clean");
 
   // The hook reads the remotes before the command runs, so a call that could change them, or point git elsewhere,
