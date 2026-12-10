@@ -43,12 +43,15 @@ import {
   hooksInWorkTree,
   installHooks,
   installManaged,
+  isLocalUrl,
   isManagedDir,
+  prePushIsOurs,
   type Pushed,
   type PushedRef,
   pushRange,
   readPushed,
   refreshManaged,
+  remotesLeave,
   runPrevious,
   uninstallHooks,
   uninstallManaged,
@@ -160,7 +163,7 @@ function loadRules(
   io: Io,
   cwd = io.cwd,
   userFile?: ChosenFile,
-): { identity: Identity; rules: Rules; exemptFiles: string[] } {
+): { identity: Identity; rules: Rules; exemptFiles: string[]; checkLocalCommits: boolean } {
   const identity = io.identity();
   if (userFile !== undefined && !existsSync(userFile.path)) {
     throw new Error(
@@ -171,7 +174,12 @@ function loadRules(
   const user = loadUserConfig(userFile?.path ?? defaultUserFile(io));
   const repoPath = findRepoConfig(cwd);
   const repo = repoPath === undefined ? undefined : loadRepoConfig(repoPath, user.terms);
-  return { identity, rules: mergeRules(user, repo), exemptFiles: repo?.exemptFiles ?? [] };
+  return {
+    identity,
+    rules: mergeRules(user, repo),
+    exemptFiles: repo?.exemptFiles ?? [],
+    checkLocalCommits: user.checkLocalCommits,
+  };
 }
 
 async function runCheck(io: Io, { kind }: { kind?: Kind }): Promise<number> {
@@ -270,12 +278,22 @@ async function checkHook(
   hookPath: string,
   gitArgs: string[],
 ): Promise<number> {
-  const { identity, rules, exemptFiles } = loadRules(io, io.cwd, guard.file);
+  const { identity, rules, exemptFiles, checkLocalCommits } = loadRules(io, io.cwd, guard.file);
   const exempt = exemptMatcher(exemptFiles);
   let input: Buffer | undefined;
   let sections: Section[];
   let changes: AllowlistChange[] = [];
   const found: PushFound = { commits: 0, tags: new Set(), tagNames: new Set(), names: [] };
+  // What never leaves the machine isn't checked, unless the user's own file says to: a message in a repository whose
+  // remotes all stay here is checked by pre-push when it's pushed somewhere that doesn't, and a push to a place on
+  // this machine sends nothing out.
+  if (name === "commit-msg" && !checkLocalCommits && localOnlyRepository(io)) {
+    return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+  }
+  if (name === "pre-push" && !checkLocalCommits && gitArgs[1] !== undefined && isLocalUrl(gitArgs[1], io.platform)) {
+    input = await io.readStdin();
+    return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+  }
   if (name === "commit-msg") {
     const file = gitArgs[0];
     if (file === undefined) throw new Error("commit-msg was given no message file");
@@ -323,6 +341,12 @@ async function checkHook(
   if (changes.length > 0) io.err(allowlistReport(changes));
   if (sections.length > 0 || changes.length > 0) return EXIT.findings;
   return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+}
+
+// A repository whose messages are checked when they're pushed rather than when they're made: none of its remotes
+// leaves the machine, and its pre-push hook is second-read's, which checks every message a push sends out.
+function localOnlyRepository(io: Io, cwd = io.cwd): boolean {
+  return !remotesLeave(cwd, io.env, io.platform) && prePushIsOurs(cwd, io.env);
 }
 
 // The guards' own config, when SECOND_READ_GUARD_CONFIG_DIR names a folder, and the terms read from it. The guard
@@ -654,6 +678,17 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   }
   if (posts.length === 0) return undefined;
   if (userFile instanceof Error) throw userFile;
+  // A commit or tag message in a repository that never sends anything off the machine is checked by pre-push when
+  // it's pushed somewhere that does, so the word check and the model check both leave it for then.
+  const local = new Map<string, boolean>();
+  posts = posts.filter((post) => {
+    if (!post.message) return true;
+    if (!local.has(post.cwd)) {
+      local.set(post.cwd, !loadRules(io, post.cwd, userFile).checkLocalCommits && localOnlyRepository(io, post.cwd));
+    }
+    return !local.get(post.cwd);
+  });
+  if (posts.length === 0) return undefined;
   const unread = posts.filter((p) => p.text.includes(UNKNOWN));
   if (unread.length > 0) {
     const rows = unread.map((p) => `  ${p.where}: ${firstUnknown(p.text)}\n`);

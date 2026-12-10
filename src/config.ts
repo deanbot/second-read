@@ -15,9 +15,11 @@ export interface UserConfig {
   allowedEmails: string[];
   allowedPaths: string[];
   allowedNames: string[];
+  // Check commit and tag messages when they're made even in a repository whose remotes never leave the machine.
+  checkLocalCommits: boolean;
 }
 
-export type Allowlists = Omit<UserConfig, "terms" | "allowedNames">;
+export type Allowlists = Omit<UserConfig, "terms" | "allowedNames" | "checkLocalCommits">;
 
 export interface RepoConfig extends Allowlists {
   // Globs of the files whose added lines pre-push checks for private terms only.
@@ -123,12 +125,19 @@ export function guardConfigDir(env: NodeJS.ProcessEnv, home: string): string | u
 
 // A missing user file means no private terms yet, not a failure: the other checks still run.
 export function loadUserConfig(path: string): UserConfig {
-  if (!existsSync(path)) return { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [] };
+  if (!existsSync(path)) {
+    return { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], checkLocalCommits: false };
+  }
   const values = parseFile(path);
+  const checkLocal = values.check_local_commits;
+  if (checkLocal !== undefined && typeof checkLocal !== "boolean") {
+    throw new ConfigError(`${path}: "check_local_commits" must be true or false`);
+  }
   return {
     terms: stringList(values, "terms", path),
-    ...allowLists(values, path, ["terms", "allowed_names"]),
+    ...allowLists(values, path, ["terms", "allowed_names", "check_local_commits"]),
     allowedNames: stringList(values, "allowed_names", path),
+    checkLocalCommits: checkLocal === true,
   };
 }
 
@@ -264,6 +273,10 @@ allowed_emails = []
 
 # Paths that are fine to post, such as "~/.config/some-tool".
 allowed_paths = []
+
+# A commit or tag message is checked when it's made only in a repository with a remote that leaves this machine;
+# pre-push checks the rest when they're pushed somewhere that does. Set this to check them all when they're made.
+check_local_commits = false
 `;
 
 function allowLists(values: Record<string, TomlValue>, path: string, extra: string[]): Allowlists {
