@@ -133,6 +133,33 @@ test("the hook finds the git commit behind a wrapper and checks its message, how
   assert.doesNotMatch(masked, new RegExp(TERM));
 });
 
+test("the hook finds the git commit behind more wrappers, and names a command the shell fills in", () => {
+  for (const command of [
+    `timeout 30 git commit -m "${LEAKY}"`,
+    `flock /tmp/example.lock -c 'git commit -m "${LEAKY}"'`,
+    // watch joins its words and runs them with sh -c, so the message is quoted inside them.
+    `watch -n 5 'git commit -m "${LEAKY}"'`,
+    `time -p git commit -m "${LEAKY}" | cat`,
+    `time -p { git commit -m "${LEAKY}"; }`,
+    `time ! git commit -m "${LEAKY}"`,
+    `GIT commit -m "${LEAKY}"`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
+  }
+  const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
+  assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);
+  assert.match(named, /Nothing was posted; write the command's name out, and try again\./);
+  const script = hook(bash(`bash -c "$X"`)).reason;
+  assert.match(script, /the script in `bash -c \$X` has a part the shell fills in only when it runs/);
+  assert.match(
+    script,
+    /Nothing was posted; single-quote the script so the outer shell leaves it alone, or run its commands directly/,
+  );
+  assert.match(hook(bash(`eval "$X"`)).reason, /the script in `eval \$X`/);
+  assert.match(hook(bash(`bash -c "echo $X"`)).reason, /the script in `bash -c echo \$X`/);
+  assert.equal(hook(bash(`bash -c 'echo $X'`)).denied, false);
+});
+
 test("a commit or tag message in a local-only repository with second-read's pre-push is left for the push", () => {
   const local = join(scratch, "local-repo");
   assert.equal(spawnSync("git", ["init", "-q", local], { env }).status, 0);
@@ -181,6 +208,9 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `sudo -R ../public git commit -m "${LEAKY}"`,
     `sudo --chroot ../public git commit -m "${LEAKY}"`,
     `sudo -nR ../public git commit -m "${LEAKY}"`,
+    // bash's time runs a group or a negated pipeline as any other.
+    `time { cd ../public; git commit -m "${LEAKY}"; }`,
+    `time ! git -C ../public commit -m "${LEAKY}"`,
   ]) {
     assert.equal(at(command).denied, true, command);
   }

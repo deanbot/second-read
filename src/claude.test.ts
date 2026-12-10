@@ -190,6 +190,115 @@ test("bashPosts finds the git commit behind a wrapper, whichever way its options
   assert.ok(texts(`xargs --replace gh pr comment 5 --body "Note: {}"`)[0]?.[1]?.includes(UNKNOWN));
 });
 
+test("bashPosts finds the git commit behind more wrappers, bash's time and a name in another case", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `nice git commit -m M`,
+    `nice -n 5 git commit -m M`,
+    `nice -10 git commit -m M`,
+    `nice --adjustment 5 git commit -m M`,
+    `timeout 30 git commit -m M`,
+    `timeout -k 5 -s TERM 1m git commit -m M`,
+    `timeout --kill-after 5 --signal=KILL 30 git commit -m M`,
+    `stdbuf -oL -e 0 git commit -m M`,
+    `stdbuf --output L git commit -m M`,
+    `caffeinate -i -t 60 git commit -m M`,
+    `doas -u root git commit -m M`,
+    `doas -n git commit -m M`,
+    `setsid -f git commit -m M`,
+    `ionice -c 3 git commit -m M`,
+    `ionice --class 2 --classdata 7 git commit -m M`,
+    `flock /tmp/example.lock git commit -m M`,
+    `flock -w 5 /tmp/example.lock git commit -m M`,
+    `flock -n /tmp/example.lock -c 'git commit -m M'`,
+    `flock --command 'git commit -m M' /tmp/example.lock`,
+    `script -q -c 'git commit -m M' /dev/null`,
+    `script -q /dev/null git commit -m M`,
+    `chronic git commit -m M`,
+    `chronic -e git commit -m M`,
+    `watch -n 5 git commit -m M`,
+    `watch --interval 5 -x git commit -m M`,
+    `watch -d 'git commit -m M'`,
+    `time git commit -m M`,
+    `time -p git commit -m M`,
+    `time -p git commit -m M | cat`,
+    `GIT commit -m M`,
+    `Git.exe commit -m M`,
+    `SUDO -u someone GIT commit -m M`,
+    `$HOME/bin/git commit -m M`,
+    `"$HOME"/bin/git commit -m M`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  assert.deepEqual(texts(`GH pr comment 1 -b "Body"`), [["the body of this comment", "Body"]]);
+});
+
+test("bashPosts reads a command whose name the shell fills in as one it can't read", () => {
+  for (const command of [
+    `$G commit -m M`,
+    `\${G} commit -m M`,
+    `$(which git) commit -m M`,
+    `"$DIR"/$X commit -m M`,
+    `sudo $G commit -m M`,
+    `$G status`,
+  ]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.text.includes(UNKNOWN), command);
+    assert.ok(posts[0]!.unreadName !== undefined, command);
+  }
+  // A name whose last part is written out is that command.
+  assert.deepEqual(texts(`"$HOME"/bin/tool --flag`), []);
+});
+
+test("bashPosts reads a script with a part the outer shell fills in as one it can't read, and reads others as scripts", () => {
+  for (const command of [
+    `bash -c "$X"`,
+    `sh -c "\${X}"`,
+    `eval "$X"`,
+    `eval $X`,
+    `sudo bash -c "$X"`,
+    `env A=1 sh -c "$(cat script.sh)"`,
+    `bash -c "echo $X"`,
+    `bash -c "git commit -m '$MSG'"`,
+    `bash -c "cd /x; $X"`,
+    `eval true "$X"`,
+    `eval "true $X"`,
+    `watch echo "$X"`,
+    `watch -n 5 "echo $X"`,
+    `flock /tmp/example.lock -c "echo $X"`,
+    `script -q -c "echo $X" /dev/null`,
+    `echo x | xargs -I{} sh -c 'echo {}'`,
+  ]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.text.includes(UNKNOWN), command);
+    assert.ok(posts[0]!.unreadScript !== undefined, command);
+  }
+  // A single-quoted script has no part the outer shell fills in: it's read for its commands.
+  assert.deepEqual(texts(`bash -c 'echo $X'`), []);
+  assert.ok(texts(`bash -c 'git commit -m "$MSG"'`)[0]?.[1]?.includes(UNKNOWN));
+  assert.deepEqual(texts(`watch 'git commit -m M'`), [["this commit message", "M"]]);
+});
+
+test("bashPosts finds the command bash's time runs in a group or after !", () => {
+  for (const command of [
+    `time { git commit -m M; }`,
+    `time -p { git commit -m M; }`,
+    `time ! git commit -m M`,
+    `time -p ! git commit -m M`,
+    `time -- ! git commit -m M`,
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+});
+
+test("bashPosts reads script -t, whose value differs between script's versions, as an option it can't read past", () => {
+  const posts = texts(`script -t timing.log git commit -m M`);
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0]![1]!.includes(UNKNOWN));
+});
+
 test("bashPosts reads a command behind a wrapper option it doesn't know, or one env -S splits, as one it can't read", () => {
   for (const command of [
     `env -Z git commit -m "Behind"`,
@@ -232,6 +341,19 @@ test("bashPosts reads text xargs adds as text the shell fills in", () => {
     ["the body of this comment", "Known text"],
   ]);
   assert.deepEqual(texts(`gh pr list -q '.[].number' | xargs -n1 gh pr view`), []);
+});
+
+test("bashPosts reads the command behind xargs past a wrapper, as it reads one behind any wrapper", () => {
+  // xargs adds its input after the message, as another word, which git reads as a path.
+  for (const command of [`xargs sudo git commit -m M`, `xargs env git commit -m M`, `xargs -0 nice git commit -m M`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  for (const command of [`xargs sudo -h x git commit -m M`, `xargs env -S 'git commit -m M'`]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.unreadWrapper !== undefined, command);
+  }
+  assert.ok(texts(`xargs -I{} sudo git commit -m "{}"`)[0]?.[1]?.includes(UNKNOWN));
 });
 
 test("bashPosts reads the comments close and reopen leave, and a merge commit's message", () => {
