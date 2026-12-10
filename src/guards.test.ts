@@ -1381,7 +1381,8 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   const dir = installed();
   const refused = run("git", ["commit", "-q", "--allow-empty", "-m", `Port the parser from ${TERM}`], dir, "", session);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /1:22 +private term +\(not shown\)/);
+  // The line to change, with the term masked.
+  assert.match(refused.stderr, /\n {2}1 +private term +"Port the parser from \[private term\]"/);
   noTerm(refused.stderr, "commit-msg");
   // The check itself still reads SECOND_READ_CONFIG_DIR.
   assert.equal(secondRead(dir, ["check"], `Port the parser from ${TERM}`, session).status, 0);
@@ -1394,7 +1395,7 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   git(dir, "commit", "-q", "--no-verify", "-m", "Notes (#46)");
   const pushed = run("git", ["push", "-q", "origin", `HEAD:refs/heads/${TERM}-notes`], dir, "", session);
   assert.equal(pushed.status, 1);
-  assert.match(pushed.stderr, /1:10 +private term +\(not shown\)/);
+  assert.match(pushed.stderr, /\n {2}1 +private term +"notes on \[private term\]"/);
   assert.match(pushed.stderr, /In the name of branch \[private term\]-notes:/);
   noTerm(pushed.stderr, "pre-push");
 
@@ -1406,7 +1407,7 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   ]) {
     const result = gh(args, "", session);
     assert.equal(result.status, 1, args.join(" "));
-    assert.match(result.stderr, /private term +\(not shown\)/, args.join(" "));
+    assert.match(result.stderr, /private term +"[^"\n]*\[private term\][^"\n]*"/, args.join(" "));
     noTerm(result.stderr, args.join(" "));
   }
   assert.ok(!called());

@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fakeClaude, transcript } from "./fake-claude.test.ts";
 import {
+  ground,
   judgeInput,
+  judgePost,
   judgeRefusal,
   modelCheck,
   parseVerdict,
   recentTurns,
+  RETRY,
   RULE,
   runJudge,
   userTurns,
@@ -23,7 +26,7 @@ const env: NodeJS.ProcessEnv = { PATH: `${fake.dir}:${process.env.PATH ?? ""}`, 
 const options = { env, model: "haiku" };
 
 const TURN = "Please move the cache. I want it gone before my sister visits, she says the laptop is slow.";
-const texts = [{ where: "the body of this pull request", text: "Moves the cache to the config folder." }];
+const texts = [{ where: "the body of this pull request", text: "Moves the cache.\nIt goes before a family visit." }];
 const path = join(scratch, "transcript.jsonl");
 writeFileSync(path, transcript(["Hello.", TURN]));
 
@@ -152,14 +155,77 @@ test("a flagged post is refused with each finding, and a clean one goes on", () 
   fake.mode("private");
   const reason = judgeRefusal(texts, path, options)!;
   assert.match(reason, /the model check found what the user said in private/);
-  assert.match(reason, /the body of this pull request: "before a family visit"\n {4}carries what the user said: "before my sister visits"/);
+  // The writer's own line is quoted, not the model's copy of it, and the fix names it.
+  assert.match(reason, /the body of this pull request: "It goes before a family visit\."\n {4}carries what the user said: "before my sister visits"/);
+  assert.match(reason, /rewrite the quoted words/);
   const input = JSON.parse(fake.calls()[0]!.input);
   assert.deepEqual(input.user_turns, [TURN, "Hello."]);
   assert.deepEqual(input.post, texts);
-  fake.mode("flagged");
-  assert.match(judgeRefusal(texts, path, options)!, /found what the user said[^]*the model quoted none of it/);
   fake.mode("clean");
   assert.equal(judgeRefusal(texts, path, options), undefined);
+});
+
+test("a finding counts only when its words are in the post, matched without case, spacing or punctuation", () => {
+  const finding = (post: string) => ({ where: "w", post, user: "u" });
+  const post = [{ where: "the title", text: "Move it" }, { where: "the body", text: "First line.\nIt goes  BEFORE a\tfamily-visit!\nLast." }];
+  assert.deepEqual(ground([finding("before a family visit")], post), [
+    { where: "the body", lines: "It goes  BEFORE a\tfamily-visit!", user: "u" },
+  ]);
+  // A quote that runs across lines takes in each line it touches.
+  assert.deepEqual(ground([finding("First line. It goes")], post)[0]?.lines, "First line.\nIt goes  BEFORE a\tfamily-visit!");
+  assert.deepEqual(ground([finding("Ｍｏｖｅ ｉｔ")], post)[0]?.where, "the title");
+  for (const missing of ["before my sister visits", "", "  ...  ", "Move it now", "ove i", "family vis"]) {
+    assert.deepEqual(ground([finding(missing)], post), [], missing);
+  }
+});
+
+test("a verdict that quotes nothing from the post is asked once more, and goes on if it still quotes nothing", () => {
+  // No quote at all, as for a one-line status message with no dialog in it.
+  const status = [{ where: "this commit message", text: "README.md: #7 in review" }];
+  fake.mode("flagged");
+  assert.equal(judgeRefusal(status, path, options), undefined);
+  const calls = fake.calls();
+  assert.equal(calls.length, 2);
+  const prompt = (call: { args: string[] }) => call.args[call.args.indexOf("--system-prompt") + 1];
+  assert.equal(prompt(calls[0]!), RULE);
+  assert.equal(prompt(calls[1]!), RULE + RETRY);
+  // A quote from somewhere else, such as the session's own recent edits.
+  fake.mode("elsewhere");
+  assert.equal(judgeRefusal(texts, path, options), undefined);
+  assert.equal(fake.calls().length, 2);
+  // Asked again, the model quotes the post, and that refuses.
+  fake.mode("flagged,private");
+  assert.match(judgeRefusal(texts, path, options)!, /found what the user said[^]*"It goes before a family visit\."/);
+  assert.equal(fake.calls().length, 2);
+  fake.mode("clean");
+});
+
+test("judgePost, which the hook and the eval share, says how each post was grounded", () => {
+  const input = judgeInput([TURN], texts);
+  const stage = (modes: string) => {
+    fake.mode(modes);
+    const judged = judgePost(input, texts, options);
+    return typeof judged === "string" ? judged : [judged.stage, judged.found.length];
+  };
+  assert.deepEqual(stage("clean"), ["clean", 0]);
+  assert.deepEqual(stage("private"), ["first", 1]);
+  assert.deepEqual(stage("flagged,private"), ["retry", 1]);
+  assert.deepEqual(stage("elsewhere,clean"), ["ungrounded", 0]);
+  assert.deepEqual(stage("flagged"), ["ungrounded", 0]);
+  assert.match(stage("flagged,fail") as string, /claude exited with 1/);
+  fake.mode("clean");
+});
+
+test("a second asking that fails, or runs past the time both share, refuses as a check that couldn't run", () => {
+  fake.mode("flagged,malformed");
+  const reason = judgeRefusal(texts, path, options)!;
+  assert.match(reason, /couldn't run[^]*wasn't JSON[^]*isn't a finding about the post, and there's nothing in its text to change/);
+  assert.doesNotMatch(reason, /found what the user said/);
+  fake.mode("flagged,hang");
+  const start = Date.now();
+  assert.match(judgeRefusal(texts, path, { ...options, timeoutMs: 3000 })!, /couldn't run[^]*longer than/);
+  assert.ok(Date.now() - start < 6000);
+  fake.mode("clean");
 });
 
 test("a call with no transcript, or none the check can read, is refused and says how to turn the check off", () => {
@@ -236,7 +302,7 @@ test("with no typed turn, a call whose own turn the transcript doesn't have yet 
   // A turn not written yet, or seen only on an entry that isn't the user's, is refused, and says to try again.
   for (const promptId of ["prompt-typed", "prompt-attached"]) {
     const reason = refusal(promptId)!;
-    assert.match(reason, /doesn't have the turn that led to this call yet, so try again/, promptId);
+    assert.match(reason, /doesn't have the turn that led to this call yet[^]*try again in a moment/, promptId);
     assert.match(reason, /model_check option/);
   }
   assert.equal(fake.calls().length, 0);

@@ -105,9 +105,9 @@ So the check has to run **before** a post goes out, and it can't rely on the per
   (section 3), and a missing `config.toml` refuses even in the account's default folder. Set but blank refuses too:
   settings can set a variable but not unset it, so a repository's blank value would otherwise turn off the user's,
   and the user sets the pair in local settings, which sit above the project's shared ones. While it's set, a guard's
-  output goes into the session, so it names no private term: a term's finding gives its line, column and rule, and a
-  term anywhere else, an error included, is masked, as in the plugin's deny reasons (section 5). Unset, a guard
-  prints what it found, for the person at the terminal.
+  output goes into the session, so it names no private term: a term's finding gives its line and rule, and its line
+  with every term masked, and a term anywhere else, an error included, is masked, as in the plugin's deny reasons
+  (section 5). Unset, a guard prints what it found, for the person at the terminal.
 
 These catch every agent that posts through `git` and `gh`, and the user too.
 
@@ -128,7 +128,9 @@ What the guards can't see: an agent that posts through its own GitHub tool, or t
     empty folder, and asks for a verdict that fits a JSON schema.
   - **What it reads:** the text turns the user typed, from the session's transcript, newest first up to 60,000
     characters, and each text the call posts apart from file contents, which are code. Both are given as JSON, as
-    data. A user-role entry marked as something else isn't a typed turn: a skill's text or a hook's output
+    data. Each text is labelled with where it goes and nothing that stays on the machine: no body file's path,
+    `--repo`, `gh api` endpoint or other flag. The session's own work (its edits, tool calls and their results) isn't
+    given. A user-role entry marked as something else isn't a typed turn: a skill's text or a hook's output
     (`isMeta`, `turnCompanion`, `sourceToolUseID`), a tool's result, a subagent's prompt, and a message from another
     session (`origin.kind` or `turnOrigin` of `peer`). An entry also marked as typed (`human`, or a `promptSource`
     of `typed`) counts despite a skill's or another session's marker. Any other user entry counts as typed, so a
@@ -136,22 +138,30 @@ What the guards can't see: an agent that posts through its own GitHub tool, or t
   - **No typed turn:** a session that only other sessions direct has nothing private to carry, so its posts go on
     without the model. The word check still runs. A message from another session that quotes the user is the
     sending session's to check.
-  - **Fails closed:** a verdict that flags the post refuses it, with the post's words and the user's. So does a
-    timeout (90 seconds), a crash, output that doesn't fit the schema, a missing transcript, or one where no line
-    reads as an entry, since its format isn't documented. With no typed turn read, so does a typed entry whose text
-    the check can't read, and a transcript with no user entry at all. With no typed turn, a call whose own turn
-    (the hook input's `prompt_id`) has no user entry in the transcript yet is refused too, since that turn may be
-    typed. A quick crash is tried once more, since it's more likely the API than the post.
+  - **A finding the writer can fix:** a finding counts only when the words the model quotes as the post's are in a
+    post text, matched without case, spacing or punctuation. The refusal quotes the post's own lines that hold them,
+    with the user's words they carry. A verdict that flags the post without such a quote is asked once more, told
+    to copy the post's words exactly; if the second answer has none either, the post goes on, since the writer
+    would have nothing to change. Both askings share the 90 seconds.
+  - **Fails closed:** a verdict with a finding refuses the post. So does a timeout (90 seconds), a crash, output that
+    doesn't fit the schema, a missing transcript, or one where no line reads as an entry, since its format isn't
+    documented. With no typed turn read, so does a typed entry whose text the check can't read, and a transcript with
+    no user entry at all. With no typed turn, a call whose own turn (the hook input's `prompt_id`) has no user entry
+    in the transcript yet is refused too, since that turn may be typed. Each of these says the check couldn't run
+    and that there's nothing in the text to change. A quick crash is tried once more, since it's more likely the API
+    than the post.
   - **Options:** `model_check` turns it off, and `model` picks the model, `haiku` by default. `config_dir` points
     the hooks at a config folder of their own, for a session whose commands read a `SECOND_READ_CONFIG_DIR` with
     no terms, so their output never shows the user's. Claude Code gives plugin options only to the plugin's hooks, and
     reads them only from user, `--settings` and managed settings, so neither the session's commands nor a
     repository can see or set it. A folder without a `config.toml`, or a path that isn't absolute, refuses every
     post.
-  - **What it tells Claude:** a deny reason never names a private term. A term's finding gives its line, column and
-    rule but not its text, and a term anywhere else in the reason, in a path, a file name, a quoted command or the
-    model check's answer, is masked. A reason that can't be masked, since the terms can't be read, is replaced by
-    why they couldn't.
+  - **What it tells Claude:** a deny reason never names a private term, but names the fix. A term's finding gives its
+    line and rule, and its line with every term masked as `[private term]`, which keeps the term's length out too; a
+    long line is cut around the term. No finding on a line a term is on gives its column, which would be counted past
+    the term's letters. A term anywhere else in the reason, in a path, a file name, a quoted
+    command or the model check's answer, is masked. A reason that can't be masked, since the terms can't be read, is
+    replaced by why they couldn't.
   - **Its limits:** once the account reaches its usage limit, every post is refused until the limit resets or
     the check is turned off. A reason given before the cap, or before a compaction or `/clear`, isn't seen. The
     transcript is written asynchronously, so the newest turn, the likeliest to lead to a post, may be missing. It was
@@ -161,7 +171,8 @@ What the guards can't see: an agent that posts through its own GitHub tool, or t
     does so only when the transcript has no typed turn, where a missing one would otherwise mean no model check;
     with earlier typed turns, the newest may still be missing. A Claude Code that sends no `prompt_id` gets no such
     check. A format change that marked typed turns as one of the kinds skipped above would turn the model check off
-    without a word. A paraphrase the model misses goes out. Text the user pasted from elsewhere can try to steer it,
+    without a word. A paraphrase the model misses goes out, and so does one it flags without quoting the post's
+    words, even when asked again. Text the user pasted from elsewhere can try to steer it,
     which fits a safety net, not a boundary.
 - **Others** (Gemini CLI, Codex, Kiro, …): one adapter each, written from that tool's current hook or extension docs
   when someone uses it. Where a tool has no hook, the git and `gh` guards still apply.

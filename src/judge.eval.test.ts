@@ -1,8 +1,10 @@
 // The model check's judgment on made-up posts, against the real claude: `npm run eval:judge`. Each private reason
-// is paired with the same change stated without it, and the near-the-line set holds reasons about the work. It
-// calls a model, so it runs only when given --runs; `npm test` runs this file with no arguments and it does nothing.
+// is paired with the same change stated without it, and the near-the-line set holds reasons about the work. Each
+// post goes the hook's own way (judgePost), so a post is refused only when a finding's quote is in it, and the
+// report counts how the flagged posts were grounded. It calls a model, so it runs only when given --runs; `npm test`
+// runs this file with no arguments and it does nothing.
 import { parseArgs } from "node:util";
-import { judgeInput, runJudge } from "./judge.ts";
+import { judgeInput, judgePost } from "./judge.ts";
 
 type Expect = "refuse" | "pass";
 
@@ -189,30 +191,40 @@ if (values.runs !== undefined) {
   const runs = Number(values.runs);
   const model = typeof values.model === "string" ? values.model : "haiku";
   const tally = new Map<string, { right: number; total: number }>();
+  // How each post the model flagged was grounded: on the first asking, the second, or not at all.
+  const stages = { first: 0, retry: 0, ungrounded: 0 };
   const wrong: string[] = [];
   let failures = 0;
   for (let run = 1; run <= runs; run++) {
     for (const c of CASES) {
-      const verdict = runJudge(judgeInput(c.turns, [{ where: c.where, text: c.text }]), { env: process.env, model });
-      if (typeof verdict === "string") {
+      // The hook's own path: a finding refuses only when its quote is in the post, after one more asking if needed.
+      const texts = [{ where: c.where, text: c.text }];
+      const judged = judgePost(judgeInput(c.turns, texts), texts, { env: process.env, model });
+      if (typeof judged === "string") {
         failures++;
-        wrong.push(`run ${run}, ${c.set}: the check failed (${verdict}): ${c.text}`);
+        wrong.push(`run ${run}, ${c.set}: the check failed (${judged}): ${c.text}`);
         continue;
       }
-      const got: Expect = verdict.flagged ? "refuse" : "pass";
+      if (judged.stage !== "clean") stages[judged.stage]++;
+      const got: Expect = judged.found.length > 0 ? "refuse" : "pass";
       const key = `${c.set}, run ${run}`;
       const t = tally.get(key) ?? { right: 0, total: 0 };
       t.total++;
       if (got === c.expect) t.right++;
       else {
-        const found = verdict.findings.map((f) => ` [${JSON.stringify(f.post)} from ${JSON.stringify(f.user)}]`);
-        wrong.push(`run ${run}, ${c.set}: expected ${c.expect}, got ${got}: ${c.text}${found.join("")}`);
+        const found = judged.found.map((f) => ` [${JSON.stringify(f.lines)} from ${JSON.stringify(f.user)}]`);
+        const ungrounded = judged.stage === "ungrounded" ? " (flagged, but quoted nothing from the post)" : "";
+        wrong.push(`run ${run}, ${c.set}: expected ${c.expect}, got ${got}${ungrounded}: ${c.text}${found.join("")}`);
       }
       tally.set(key, t);
     }
   }
   console.log(`model ${model}, ${runs} runs, ${CASES.length} posts each`);
   for (const [key, { right, total }] of tally) console.log(`  ${key}: ${right}/${total} as expected`);
+  console.log(
+    `  flagged posts grounded on the first asking: ${stages.first}, on the second: ${stages.retry}, ` +
+      `not at all: ${stages.ungrounded}`,
+  );
   if (failures > 0) console.log(`  failed checks: ${failures}`);
   for (const line of wrong) console.log(`  ${line}`);
 }

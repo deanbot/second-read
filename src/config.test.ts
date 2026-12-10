@@ -221,12 +221,15 @@ test("rules join both allowlists and take terms and allowed names from the user 
 
 test("a repository file that allows a whole home or temp folder is an error", () => {
   const home = ["~", "~/", "$HOME", "${HOME}", "%USERPROFILE%\\"];
-  for (const entry of [...home, "/tmp", "/tmp/", "/var/folders", "/var", "/private", ""]) {
+  // With "." and ".." resolved, and a ".." that climbs above "~" or the root.
+  const resolved = ["~/.tool/..", "~/./", "$HOME/a/../..", "~/..", "/tmp/fixtures/..", "/tmp/a/../../..", "/"];
+  for (const entry of [...home, ...resolved, "/tmp", "/tmp/", "/var/folders", "/var", "/private", ""]) {
     const path = write("repo-d/.second-read.toml", `allowed_paths = [${JSON.stringify(entry)}]\n`);
     assert.throws(() => loadRepoConfig(path, []), /allowed_paths entry .* takes in the whole home folder/, entry);
   }
-  const path = write("repo-d/.second-read.toml", 'allowed_paths = ["~/.config/some-tool", "/tmp/example-tool"]\n');
-  assert.deepEqual(loadRepoConfig(path, []).allowedPaths, ["~/.config/some-tool", "/tmp/example-tool"]);
+  const narrow = ["~/.config/some-tool", "/tmp/example-tool", "~/.tool/a/..", "/tmp/a/../b"];
+  const path = write("repo-d/.second-read.toml", `allowed_paths = ${JSON.stringify(narrow)}\n`);
+  assert.deepEqual(loadRepoConfig(path, []).allowedPaths, narrow);
 });
 
 test("a repository file with an email pattern that has no fixed domain is an error", () => {
@@ -273,6 +276,7 @@ test("an exempt glob matches paths from the top of the repository", () => {
 });
 
 test("the user's own file can allow anything, since it never leaves the machine", () => {
-  const path = write("user-blanket/config.toml", 'allowed_paths = ["~", "/tmp"]\nallowed_emails = ["*@*"]\n');
+  const path = write("user-blanket/config.toml", 'allowed_paths = ["~", "/tmp", "~/.."]\nallowed_emails = ["*@*"]\n');
   assert.deepEqual(loadUserConfig(path).allowedEmails, ["*@*"]);
+  assert.deepEqual(loadUserConfig(path).allowedPaths, ["~", "/tmp", "~/.."]);
 });
