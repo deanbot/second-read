@@ -19,6 +19,8 @@ export interface Post {
   name?: boolean;
   // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
   unreadWrapper?: { wrapper: string; option: string };
+  // For a command whose name the shell fills in, that word as written.
+  unreadName?: string;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -35,7 +37,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   let dir = cwd;
   for (const command of parseShell(script)) {
     const words = unwrap(command.words);
-    const name = basename(words[0] ?? "").replace(/\.exe$/i, "");
+    const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     const { stdin } = command;
     if (name === "cd" || name === "pushd") {
@@ -55,6 +57,14 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
         text: unknown(`what ${wrapper} ${option} runs`),
         cwd: dir,
         unreadWrapper: { wrapper, option },
+      });
+    } else if (words[0] === UNREAD_NAME) {
+      posts.push({
+        where: "this command",
+        kind: "commit",
+        text: unknown("the command's name"),
+        cwd: dir,
+        unreadName: shown(words[1]!),
       });
     } else if (name === "gh") {
       posts.push(...ghPosts(args, stdin, dir, written));
@@ -89,6 +99,10 @@ interface Options {
   longOptional?: string[];
   // A lone "-" is an option, as env's is, rather than the command.
   dash?: boolean;
+  // A word of a dash and digits is an option, as in nice -10.
+  numeric?: boolean;
+  // The words after the options that come before the command, as timeout's duration and flock's lock file.
+  positionals?: number;
 }
 
 // GNU coreutils env and the BSDs' env, together.
@@ -126,7 +140,41 @@ const XARGS: Options = {
   longOptional: ["eof", "replace", "max-lines"],
 };
 
-// bash's builtins and keyword, with GNU and BSD time.
+// util-linux flock, whose -c runs its value with sh -c.
+const FLOCK: Options = {
+  flags: "sxeunoFhV",
+  valued: "wEc",
+  long: ["shared", "exclusive", "unlock", "nonblock", "nb", "close", "no-fork", "verbose", "help", "version"],
+  longValued: ["wait", "timeout", "conflict-exit-code", "command"],
+  positionals: 1,
+};
+
+// util-linux script and the BSDs' script, together: its -c runs its value with sh -c, and the BSDs' runs the words
+// after its file. -t takes a value only joined on in one and as the next word in the other, so it's read as neither.
+const SCRIPT: Options = {
+  flags: "aefqhVdFkpr",
+  valued: "cEIOBTmo",
+  long: ["append", "return", "flush", "quiet", "help", "version"],
+  longValued: ["command", "echo", "log-in", "log-out", "log-io", "log-timing", "logging-format", "output-limit"],
+  longOptional: ["timing"],
+  positionals: 1,
+};
+
+// procps watch, which runs its words joined with sh -c, or as they are with -x.
+const WATCH: Options = {
+  flags: "bcCegprtwxhv",
+  valued: "nq",
+  joined: "d",
+  long: [
+    "beep", "color", "no-color", "errexit", "chgexit", "precise", "no-rerun", "no-title", "no-wrap", "exec", "help",
+    "version",
+  ],
+  longValued: ["interval", "equexit"],
+  longOptional: ["differences"],
+};
+
+// bash's builtins and keyword, with GNU and BSD time, and the wrappers coreutils, util-linux, moreutils, procps and
+// the BSDs give, each from its own documentation.
 const WRAPPERS: Record<string, Options> = {
   env: ENV,
   sudo: SUDO,
@@ -141,6 +189,28 @@ const WRAPPERS: Record<string, Options> = {
     long: ["append", "portability", "quiet", "verbose", "help", "version"],
     longValued: ["format", "output"],
   },
+  nice: { flags: "", valued: "n", long: ["help", "version"], longValued: ["adjustment"], numeric: true },
+  timeout: {
+    flags: "fpv",
+    valued: "ks",
+    long: ["foreground", "preserve-status", "verbose", "help", "version"],
+    longValued: ["kill-after", "signal"],
+    positionals: 1,
+  },
+  stdbuf: { flags: "", valued: "ioe", long: ["help", "version"], longValued: ["input", "output", "error"] },
+  caffeinate: { flags: "dimsu", valued: "tw", long: [], longValued: [] },
+  doas: { flags: "nsL", valued: "uCa", long: [], longValued: [] },
+  setsid: { flags: "cfwhV", valued: "", long: ["ctty", "fork", "wait", "help", "version"], longValued: [] },
+  ionice: {
+    flags: "thV",
+    valued: "cnpPu",
+    long: ["ignore", "help", "version"],
+    longValued: ["class", "classdata", "pid", "pgid", "uid"],
+  },
+  flock: FLOCK,
+  script: SCRIPT,
+  chronic: { flags: "ev", valued: "", long: [], longValued: [] },
+  watch: WATCH,
 };
 
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
@@ -149,22 +219,32 @@ function unwrap(words: string[]): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
-    // A wrapper given by its path, such as /usr/bin/env, is the same wrapper.
-    const name = words[i] === undefined ? undefined : basename(words[i]!).replace(/\.exe$/i, "");
+    if (words[i] !== undefined && hiddenName(words[i]!)) return [UNREAD_NAME, words[i]!];
+    // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
+    const name = words[i] === undefined ? undefined : commandName(words[i]!);
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
     if (options === undefined) return words.slice(i);
     let replace: string | undefined;
     let split = false;
+    let shell: string | undefined;
+    let exec = false;
     const past = pastOptions(words, i + 1, options, (flag, value) => {
       // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
       if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
+      if ((name === "flock" || name === "script") && (flag === "c" || flag === "command")) shell = value;
+      if (name === "watch" && (flag === "x" || flag === "exec")) exec = true;
       if (name !== "xargs") return;
       if (flag === "I" || flag === "J") replace = value;
       if (flag === "i" || flag === "replace") replace = value || "{}";
     });
     if (typeof past === "string") return unreadCommand(name!, past);
     if (split) return unreadCommand(name!, "-S");
-    i = past;
+    if (shell !== undefined) return ["sh", "-c", shell];
+    i = past + (options.positionals ?? 0);
+    // flock's -c may also follow its lock file.
+    if (name === "flock" && (words[i] === "-c" || words[i] === "--command")) return ["sh", "-c", words[i + 1] ?? ""];
+    // watch runs its words joined, with sh -c, unless -x runs them as they are.
+    if (name === "watch" && !exec) return i < words.length ? ["sh", "-c", words.slice(i).join(" ")] : [];
     if (name === "xargs") {
       // xargs adds arguments from its input, so the command's text is filled in only when it runs.
       const added = unknown("the arguments xargs adds");
@@ -185,6 +265,36 @@ function unreadCommand(wrapper: string, option: string): string[] {
 // The name unreadCommand gives a command it can't read, read as one whose whole text is unknown.
 const UNREAD_POSTER = unknown("a command second-read can't read");
 
+// The name given a command whose name the shell fills in, followed by that word.
+const UNREAD_NAME = unknown("a command name the shell fills in");
+
+// A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
+// GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
+function commandName(word: string): string {
+  return basename(word).replace(/\.exe$/i, "").toLowerCase();
+}
+
+// A word as written, with the shell's parts shown as their source.
+function shown(word: string): string {
+  return word.replaceAll(UNKNOWN, "").replaceAll(UNKNOWN_END, "");
+}
+
+// Whether the shell fills in the last part of a command word's path, as in $G or ${G} or $(which git), so which
+// command runs isn't known. A word whose last part is written out, as in "$HOME"/bin/tool, names that command.
+function hiddenName(word: string): boolean {
+  if (!word.includes(UNKNOWN)) return false;
+  let inside = false;
+  let last = -1;
+  for (let k = 0; k < word.length; k++) {
+    const c = word[k]!;
+    if (c === UNKNOWN) inside = true;
+    else if (c === UNKNOWN_END) inside = false;
+    else if (!inside && (c === "/" || c === "\\")) last = k;
+  }
+  const tail = word.slice(last + 1);
+  return tail === "" || tail.includes(UNKNOWN);
+}
+
 // The index past a command's options, as in `sudo -u someone`, or the option it doesn't know, as written.
 function pastOptions(
   words: string[],
@@ -200,6 +310,7 @@ function pastOptions(
       if (options.dash) continue;
       return i;
     }
+    if (options.numeric && /^-\d+$/.test(word)) continue;
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const given = word.slice(2, eq < 0 ? undefined : eq);

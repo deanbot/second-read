@@ -63,7 +63,8 @@ export function unknown(source: string): string {
 }
 
 const META = new Set([" ", "\t", "\n", ";", "&", "|", "<", ">", "(", ")"]);
-const LEADING_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"]);
+// bash's time keyword isn't among them: it takes an option, -p, so it's read as the time wrapper.
+const LEADING_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{"]);
 const CLOSING_KEYWORDS = new Set(["fi", "done", "esac", "}"]);
 const REDIRECT = /^(\d*)(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)/;
 
