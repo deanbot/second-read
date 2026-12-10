@@ -87,6 +87,11 @@ allowed_names = ["juniper"]               # your account or machine name, when i
 A term matches in any case, with or without accents, in fullwidth forms, with invisible characters inside it, and
 with its words joined by spaces, hyphens or nothing. It doesn't catch misspellings.
 
+These paths are allowed by default: `~/.config`, `~/.local`, `~/.cache`, `~/.ssh`, `~/.gitconfig`, `~/.npmrc`,
+`~/.bashrc`, `~/.bash_profile`, `~/.zshrc` and `~/.profile`, and everything under each. A path is matched with `.`
+and `..` resolved and repeated slashes collapsed, and it's allowed only when it stays inside the allowed folder it
+starts in: with `<folder>` allowed, `<folder>/a/../b` is allowed, and `<folder>/../x` isn't.
+
 ### `SECOND_READ_CONFIG_DIR`
 
 `SECOND_READ_CONFIG_DIR` names another config folder, for tests, or for an agent session whose own output should
@@ -131,8 +136,9 @@ the same goes for an account name. Paths with your account name in them are stil
 A repository can check in a `.second-read.toml` with the same `allowed_*` keys, but for `allowed_names`: naming
 your machine there would post it. It can't hold `terms`, and it's an error if it names one of your private terms.
 Since anyone who can change the repository can change it, it also can't switch a whole check off: `allowed_paths`
-can't take in all of `~` or a temp folder, and each `allowed_emails` pattern needs a fixed domain (`*@example.com`
-or `*@*.example.com`, not `*@*` or `*@*.com`). Your own file has none of these limits.
+can't take in all of `~` or a temp folder (with `..` resolved, so not a path that climbs back up to `~` either), and
+each `allowed_emails` pattern needs a fixed domain (`*@example.com` or `*@*.example.com`, not `*@*` or `*@*.com`).
+Your own file has none of these limits.
 
 A pattern with a fixed domain can still take in a lot, such as `*@*.co.uk`, or `*@gmail.com` and everyone there. So
 your own addresses, each `user.email` git uses where the check runs, are checked whatever a repository allows,
