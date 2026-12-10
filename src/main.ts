@@ -12,6 +12,7 @@ import {
   type Kind,
   maskedLine,
   maskTerms,
+  onTermLine,
   type Rules,
 } from "./checks.ts";
 import {
@@ -204,7 +205,10 @@ export function report(
   const count = total === 1 ? "1 finding" : `${total} findings`;
   const rows = ({ findings, text: source }: Section) =>
     findings.map((f) => {
-      const position = `${f.line}:${f.column}`;
+      // On a line a term is on, the column would tell the term's length, so only the line is given; the masked line
+      // shows where on it.
+      const columnShown = !hideTerms || (source !== undefined && !onTermLine(source, hideTerms, f.start, f.end));
+      const position = columnShown ? `${f.line}:${f.column}` : `${f.line}`;
       const category = f.word ? `${f.category} (${f.word})` : f.category;
       let text = quote(f.text);
       if (hideTerms && f.category === "private term") {

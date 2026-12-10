@@ -79,7 +79,8 @@ test("the hook denies a gh post with a private term, and lets the same post with
   assert.ok(denied.denied);
   assert.match(denied.reason, /1 finding in the body of this pull request/);
   // The reason goes into the session, so it shows the line to change with the term masked.
-  assert.match(denied.reason, /1:21\s+private term\s+"Moves the cache, so \[private term\] can share it\."/);
+  // A column on that line would tell the term's length, so only the line is given.
+  assert.match(denied.reason, /\n {2}1\s+private term\s+"Moves the cache, so \[private term\] can share it\."/);
   assert.doesNotMatch(denied.reason, new RegExp(TERM));
   assert.deepEqual(hook(bash(command(CLEAN))), { denied: false, reason: "" });
 });

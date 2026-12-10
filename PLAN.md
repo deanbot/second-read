@@ -100,9 +100,9 @@ So the check has to run **before** a post goes out, and it can't rely on the per
   (section 3), and a missing `config.toml` refuses even in the account's default folder. Set but blank refuses too:
   settings can set a variable but not unset it, so a repository's blank value would otherwise turn off the user's,
   and the user sets the pair in local settings, which sit above the project's shared ones. While it's set, a guard's
-  output goes into the session, so it names no private term: a term's finding gives its line, column and rule, and
-  its line with every term masked, and a term anywhere else, an error included, is masked, as in the plugin's deny
-  reasons (section 5). Unset, a guard prints what it found, for the person at the terminal.
+  output goes into the session, so it names no private term: a term's finding gives its line and rule, and its line
+  with every term masked, and a term anywhere else, an error included, is masked, as in the plugin's deny reasons
+  (section 5). Unset, a guard prints what it found, for the person at the terminal.
 
 These catch every agent that posts through `git` and `gh`, and the user too.
 
@@ -152,8 +152,9 @@ What the guards can't see: an agent that posts through its own GitHub tool, or t
     repository can see or set it. A folder without a `config.toml`, or a path that isn't absolute, refuses every
     post.
   - **What it tells Claude:** a deny reason never names a private term, but names the fix. A term's finding gives its
-    line, column and rule, and its line with every term masked as `[private term]`, which keeps the term's length out
-    too; a long line is cut around the term. A term anywhere else in the reason, in a path, a file name, a quoted
+    line and rule, and its line with every term masked as `[private term]`, which keeps the term's length out too; a
+    long line is cut around the term. No finding on a line a term is on gives its column, which would be counted past
+    the term's letters. A term anywhere else in the reason, in a path, a file name, a quoted
     command or the model check's answer, is masked. A reason that can't be masked, since the terms can't be read, is
     replaced by why they couldn't.
   - **Its limits:** once the account reaches its usage limit, every post is refused until the limit resets or

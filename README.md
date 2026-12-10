@@ -206,9 +206,9 @@ settings:
 - **What reads it:** only `commit-msg`, `pre-push` and the shim. `second-read check` and the plugin's hooks keep
   reading `SECOND_READ_CONFIG_DIR`, and the plugin its `config_dir` option.
 - **What a guard prints:** while it's set, the guard's report goes into the session, so it never names a private
-  term, as the plugin's deny reasons don't. A term's finding gives its line, column and rule, and the line itself
-  with each term as `[private term]`, and a term anywhere else, in a branch's name, a file's name, a path or an
-  error, reads `[private term]` too. Unset, a guard prints what it found, for you at your terminal.
+  term, as the plugin's deny reasons don't. A term's finding gives its line and rule, and the line itself with each
+  term as `[private term]`, and a term anywhere else, in a branch's name, a file's name, a path or an error, reads
+  `[private term]` too. Unset, a guard prints what it found, for you at your terminal.
 - **The rules:** the same as `SECOND_READ_CONFIG_DIR`'s, since a repository's settings can set it too. The folder
   has to hold a `config.toml`, the path has to be absolute or start with `~`, and it can't be inside a git
   repository, unless it's your account's own default folder. If any is wrong, every guard refuses until it's fixed;
@@ -303,9 +303,10 @@ in `/config`, or in `/plugin` under second-read. The word check keeps running ei
 
 ### What the plugin tells Claude
 
-A deny reason goes into the session, so it never names one of your private terms. A term's finding gives its line,
-column and rule, and the line itself with each term as `[private term]`, which says nothing of the term's length:
-`"We keep [private term] true."`. A long line is cut around the term, with `…`. A term anywhere else in the reason,
+A deny reason goes into the session, so it never names one of your private terms. A term's finding gives its line
+and rule, and the line itself with each term as `[private term]`, which says nothing of the term's length:
+`"We keep [private term] true."`. A long line is cut around the term, with `…`. No finding on a line a term is on
+gives its column, which would tell the term's length. A term anywhere else in the reason,
 such as inside a path, a file name or the model check's answer, reads `[private term]` too. Claude can still find
 the words and fix them.
 The reason is all that's masked: the post itself is checked as it is, and never changed.

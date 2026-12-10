@@ -270,6 +270,14 @@ export function hasTerm(input: string, terms: string[]): boolean {
   return termRanges(input, terms).length > 0;
 }
 
+// Whether a private term is on any line the span from `start` to `end` is on. A column there is counted past the
+// term's own letters, so it would tell how long the term is.
+export function onTermLine(input: string, terms: string[], start: number, end: number): boolean {
+  const from = input.lastIndexOf("\n", start - 1) + 1;
+  const to = input.indexOf("\n", end) < 0 ? input.length : input.indexOf("\n", end);
+  return termRanges(input, terms).some(([s, e]) => s <= to && e >= from);
+}
+
 // Where the private terms are in a text, in order. Terms that overlap are one range, so no part of either is left
 // between two masks.
 function termRanges(input: string, terms: string[]): [number, number][] {
