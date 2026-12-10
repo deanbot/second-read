@@ -165,7 +165,8 @@ second-read hooks install    # in a repository: adds the commit-msg and pre-push
 second-read shim install     # writes a gh shim, and says which folder to put ahead of gh on PATH
 ```
 
-- **`commit-msg`** checks the message git is about to commit.
+- **`commit-msg`** checks the message git is about to commit, in a repository with a remote that leaves the machine
+  (see below).
 - **`pre-push`** checks the message and the added lines of every commit the remote doesn't have yet (for a merge, the
   lines in none of its parents, such as a conflict resolution's), and the name each branch and tag gets on the remote,
   with the same checks as a message: a branch called `fix-billing-page` or `paid-plan` is refused for the money words
@@ -194,6 +195,43 @@ githooks(5) lists, except `push-to-checkout`. git runs `reference-transaction` a
 they run only if the repository had them when you installed; install again after adding one. `hooks uninstall` puts
 `core.hooksPath` back. Running the repository's own setup step again, if it sets `core.hooksPath`, turns the guards
 off until you install them again.
+
+### Repositories that never leave the machine
+
+A message is checked when it's made only where it can be published from: a repository with at least one remote
+that leaves the machine. Where every remote is a folder on this machine (a plain path or a `file://` URL), or there's
+no remote at all, nothing written there goes out, so a finding would cost a rewrite and protect nothing.
+
+- **What's skipped:** `commit-msg`, and the plugin's check of `git commit` and `git tag` messages, in a repository
+  whose remotes all stay on the machine and whose `pre-push` is second-read's, since that's what checks the messages
+  later. A repository without it is checked as before. A push to a folder on the machine isn't checked at all
+  (messages, added lines, names, or a change to `.second-read.toml`), since it sends nothing out.
+- **What the plugin still checks now:** a commit or tag message in a call that could change the remotes or point git
+  at another repository before the commit runs, since the plugin reads the remotes first: `git remote`, `config`,
+  `init`, `clone`, `submodule` or `worktree` in the same call, `-c`, `--git-dir` or another option before the
+  command, a `GIT_*` variable, a `cd` or `-C` to a folder the shell fills in, or a wrapper that changes folder
+  (`env -C`, `sudo -D`, `sudo -i`).
+- **What counts as leaving:** every fetch and push URL git would use, with `insteadOf` and `pushInsteadOf` applied.
+  Anything but a plain path or a `file://` URL with no host leaves: `https://`, `ssh://`, `git@example.com:…`, a
+  host alias such as `example:repo.git`, a `transport::` URL, or a network path such as `//server/share`. A URL that
+  can't be read, or a git that can't answer, counts as leaving, so the check runs.
+- **When a message does leave:** `pre-push` checks the message of every commit and tag a push sends to a remote that
+  leaves, and lists every one with a finding in one refusal. Fixing an old commit means rewriting history, so rewrite
+  them all at once: `git rebase -i <oldest listed commit>^`, mark each listed commit `reword`, and push again (add
+  `--rebase-merges` if the range has merges). A tag is fixed with `git tag -f -a`.
+- **The opt-in:** to check every message when it's made, and every push, as before, set this in your own
+  `config.toml` (a repository's `.second-read.toml` can't):
+
+  ```toml
+  check_local_commits = true
+  ```
+
+Two limits:
+
+- A local repository pushed onward is checked only if its own hooks run: a push into a bare repository on the
+  machine sends its commits unchecked, and a push from there goes out under that repository's hooks. Run
+  `second-read hooks install` in the bare repository too, and its `pre-push` checks every message it sends out.
+- A plain path counts as local even when it's on a network mount.
 
 ### A config folder of the guards' own
 
@@ -259,8 +297,8 @@ It checks:
 - **Bash commands that post through `gh`:** the same `gh` commands as the shim, behind `env`, `sudo` and the like,
   and `gh api` calls that send fields (`-f`, `-F`, including `@file`) or an `--input` body, unless they're `GET`. A
   GraphQL query is checked when it's a mutation.
-- **`git commit` and `git tag` messages**, from `-m`, `-F` and `--trailer`. What a push sends is the `pre-push`
-  hook's to check.
+- **`git commit` and `git tag` messages**, from `-m`, `-F` and `--trailer`, except in a repository whose remotes
+  never leave the machine (see the guards). What a push sends is the `pre-push` hook's to check.
 - **GitHub tools from MCP servers:** any tool with `github` in its name, in any case, apart from the ones that only
   read (`get_`, `list_`, `search_`, `_read`). Every string it's given is checked, except `owner` and `repo`. A
   file's contents are checked like the lines a push adds, so `exempt_files` applies to them.

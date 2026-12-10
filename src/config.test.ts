@@ -116,6 +116,7 @@ test("a missing user file is an empty config", () => {
     allowedEmails: [],
     allowedPaths: [],
     allowedNames: [],
+    checkLocalCommits: false,
   });
 });
 
@@ -131,7 +132,21 @@ test("the user file holds terms and allowlists", () => {
     allowedEmails: ["*@example.org"],
     allowedPaths: ["~/src"],
     allowedNames: ["juniper"],
+    checkLocalCommits: false,
   });
+});
+
+test("check_local_commits is a boolean in the user's own file, and off unless set", () => {
+  assert.equal(loadUserConfig(write("local-on/config.toml", "check_local_commits = true\n")).checkLocalCommits, true);
+  assert.equal(loadUserConfig(write("local-off/config.toml", "check_local_commits = false\n")).checkLocalCommits, false);
+  assert.throws(
+    () => loadUserConfig(write("local-bad/config.toml", 'check_local_commits = "yes"\n')),
+    /"check_local_commits" must be true or false/,
+  );
+  assert.throws(
+    () => loadRepoConfig(write("local-repo/.second-read.toml", "check_local_commits = true\n"), []),
+    /unknown key "check_local_commits"/,
+  );
 });
 
 test("allowed names belong in the user's own file, never a repository's", () => {
@@ -185,7 +200,14 @@ test("outside a git repository there is no repository file, even one in a parent
 });
 
 test("rules join both allowlists and take terms and allowed names from the user only", () => {
-  const user = { terms: ["t"], allowedWords: ["a"], allowedEmails: ["b"], allowedPaths: ["c"], allowedNames: ["g"] };
+  const user = {
+    terms: ["t"],
+    allowedWords: ["a"],
+    allowedEmails: ["b"],
+    allowedPaths: ["c"],
+    allowedNames: ["g"],
+    checkLocalCommits: false,
+  };
   const repo = { allowedWords: ["d"], allowedEmails: ["e"], allowedPaths: ["f"] };
   assert.deepEqual(mergeRules(user, repo), {
     terms: ["t"],

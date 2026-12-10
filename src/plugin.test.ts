@@ -99,6 +99,63 @@ test("the hook checks git commit messages, and leaves other commands alone", () 
   assert.equal(hook({ tool_name: "Read", tool_input: { file_path: join(repo, TERM) } }).denied, false);
 });
 
+test("a commit or tag message in a local-only repository with second-read's pre-push is left for the push", () => {
+  const local = join(scratch, "local-repo");
+  assert.equal(spawnSync("git", ["init", "-q", local], { env }).status, 0);
+  const git = (...args: string[]) => assert.equal(spawnSync("git", args, { cwd: local, env }).status, 0);
+  // `repo` has no remote either, but no second-read pre-push to check the message later, so it's checked now.
+  assert.equal(hook(bash(`git commit -m "${LEAKY}"`)).denied, true);
+  assert.equal(spawnSync(process.execPath, [cli, "hooks", "install"], { cwd: local, env }).status, 0);
+  const at = (command: string, extra: NodeJS.ProcessEnv = {}) =>
+    hook({ ...bash(command), cwd: local }, undefined, extra);
+
+  fake.mode("private");
+  assert.equal(at(`git commit -m "${LEAKY}"`).denied, false);
+  assert.equal(at(`git commit -m "Moves the cache before a family visit."`).denied, false);
+  assert.equal(at(`git tag -a v1 -m "${LEAKY}"`).denied, false);
+  git("remote", "add", "backup", join(scratch, "backup.git"));
+  git("remote", "set-url", "--add", "--push", "backup", `file://${join(scratch, "mirror.git")}`);
+  assert.equal(at(`git -C . commit -m "${LEAKY}"`).denied, false);
+  assert.equal(fake.calls().length, 0);
+  // Anything else in the call is checked as before: here, the model check on the pull request, whose quote is in it.
+  const pr = `gh pr create -t "Move the cache" -b "Moves the cache before a family visit."`;
+  assert.equal(at(`git commit -m "${CLEAN}" && ${pr}`).denied, true);
+  fake.mode("clean");
+
+  // The hook reads the remotes before the command runs, so a call that could change them, or point git elsewhere,
+  // is checked now.
+  for (const command of [
+    `git remote add origin https://example.com/example.git && git commit -m "${LEAKY}"`,
+    `git config remote.origin.url git@example.com:example/example.git && git commit -m "${LEAKY}"`,
+    `GIT_DIR=../other/.git git commit -m "${LEAKY}"`,
+    `export GIT_DIR=../other/.git; git commit -m "${LEAKY}"`,
+    `git --git-dir=../other/.git commit -m "${LEAKY}"`,
+    `git -c remote.origin.url=https://example.com/x.git commit -m "${LEAKY}"`,
+    `cd "$TARGET" && git commit -m "${LEAKY}"`,
+    `git -C "$TARGET" commit -m "${LEAKY}"`,
+    `env -C ../public git commit -m "${LEAKY}"`,
+    `env --chdir=../public git commit -m "${LEAKY}"`,
+    `env -C../public git commit -m "${LEAKY}"`,
+    `sudo -D ../public git commit -m "${LEAKY}"`,
+    `sudo --chdir=../public git commit -m "${LEAKY}"`,
+    `sudo -i git commit -m "${LEAKY}"`,
+  ]) {
+    assert.equal(at(command).denied, true, command);
+  }
+  // So is one in a repository with a remote that leaves the machine, or when the user's own file asks for it.
+  const optIn = join(scratch, "opt-in");
+  mkdirSync(optIn, { recursive: true });
+  writeFileSync(join(optIn, "config.toml"), `terms = ["${TERM}"]\ncheck_local_commits = true\n`);
+  assert.equal(at(`git commit -m "${LEAKY}"`, { SECOND_READ_CONFIG_DIR: optIn }).denied, true);
+  git("remote", "add", "origin", "https://example.com/example.git");
+  assert.equal(at(`git commit -m "${LEAKY}"`).denied, true);
+  git("remote", "set-url", "origin", join(scratch, "origin.git"));
+  assert.equal(at(`git commit -m "${LEAKY}"`).denied, false);
+  // insteadOf decides where a push goes, so it decides here too.
+  git("config", `url.https://example.com/.insteadOf`, join(scratch, "origin"));
+  assert.equal(at(`git commit -m "${LEAKY}"`).denied, true);
+});
+
 test("the hook checks posts inside substitutions, and files the command writes first", () => {
   assert.match(hook(bash(`PR_URL=$(gh pr create -t "Move the cache" -b "${LEAKY}")`)).reason, /body of this pull request/);
   assert.match(hook(bash(`echo \`git commit -m "${LEAKY}"\``)).reason, /this commit message/);

@@ -19,18 +19,29 @@ export interface Post {
   file?: string;
   // A name the post gives, such as a repository's, checked as a branch name is.
   name?: boolean;
+  // A message git commit or git tag makes in the repository at `cwd`, which a repository whose remotes never leave
+  // the machine checks when it's pushed rather than now.
+  message?: boolean;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
 export function bashPosts(command: string, cwd: string, home: string): Post[] {
-  return scriptPosts(command, cwd, home, new Map());
+  const state = { steered: false };
+  const posts = scriptPosts(command, cwd, home, new Map(), state);
+  // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
+  // or change its remotes first has every message checked now.
+  if (state.steered) for (const post of posts) delete post.message;
+  return posts;
 }
 
 // The hook runs before the command does, so a file the command writes on its way to posting it is read from the
 // command, never from disk, where it may not exist yet or may hold an older text.
 type Written = Map<string, string>;
 
-function scriptPosts(script: string, cwd: string, home: string, written: Written): Post[] {
+// git commands that set up or change a repository's remotes, or which repository a later command uses.
+const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "worktree"]);
+
+function scriptPosts(script: string, cwd: string, home: string, written: Written, state: { steered: boolean }): Post[] {
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
@@ -38,19 +49,34 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const name = basename(words[0] ?? "").replace(/\.exe$/i, "");
     const args = words.slice(1);
     const { stdin } = command;
+    // A variable git reads, such as GIT_DIR, set for one command or for the rest.
+    if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
+      state.steered = true;
+    }
+    // A wrapper's option that can run the command in another folder: env -C or --chdir, sudo -D or --chdir, and
+    // sudo -i's login shell, which starts in the target's home. Any short option cluster with C, D or i counts, so a
+    // misread one means the message is checked now.
+    const wrappers = command.words.slice(0, Math.max(0, command.words.length - words.length));
+    if (wrappers.some((w) => /^-[A-Za-z]*[CDi]/.test(w) || /^--(chdir|login)\b/.test(w))) state.steered = true;
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;
       else if (target !== "-" && !target.includes(UNKNOWN)) dir = resolve(dir, target.replace(/^~(?=\/|$)/, home));
+      // The folder the rest runs in isn't known, so neither is the repository a message goes to.
+      else state.steered = true;
+    } else if (name === "popd") {
+      state.steered = true;
     } else if (/^(ba|z|da|k)?sh$/.test(name) && args[0] === "-c" && args[1] !== undefined) {
-      if (!args[1].includes(UNKNOWN)) posts.push(...scriptPosts(args[1], dir, home, written));
+      if (!args[1].includes(UNKNOWN)) posts.push(...scriptPosts(args[1], dir, home, written, state));
+      else state.steered = true;
     } else if (name === "eval") {
       const script = args.join(" ");
-      if (!script.includes(UNKNOWN)) posts.push(...scriptPosts(script, dir, home, written));
+      if (!script.includes(UNKNOWN)) posts.push(...scriptPosts(script, dir, home, written, state));
+      else state.steered = true;
     } else if (name === "gh") {
       posts.push(...ghPosts(args, stdin, dir, written));
     } else if (name === "git") {
-      posts.push(...gitPosts(args, stdin, dir, written));
+      posts.push(...gitPosts(args, stdin, dir, written, state));
     }
     const printed = output({ ...command, words });
     const files = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
@@ -304,18 +330,32 @@ const GIT_VALUE_OPTIONS = new Set(["-c", "--git-dir", "--work-tree", "--namespac
 
 // The messages git commit and git tag are given. A push is the pre-push hook's to check, since only git knows
 // what it sends.
-function gitPosts(args: string[], stdin: Stdin | undefined, cwd: string, written: Written): Post[] {
+function gitPosts(
+  args: string[],
+  stdin: Stdin | undefined,
+  cwd: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
   let dir = cwd;
+  // Whether the repository the message goes to is surely the one at `dir`: no option before the command but a
+  // -C the hook can follow.
+  let plain = true;
   let i = 0;
   for (; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-C") {
       const to = args[++i];
       if (to !== undefined && !to.includes(UNKNOWN)) dir = resolve(dir, to);
-    } else if (GIT_VALUE_OPTIONS.has(arg)) i++;
-    else if (!arg.startsWith("-")) break;
+      else plain = false;
+    } else if (GIT_VALUE_OPTIONS.has(arg)) {
+      i++;
+      plain = false;
+    } else if (!arg.startsWith("-")) break;
+    else plain = false;
   }
   const command = args[i];
+  if (command !== undefined && GIT_SETUP.has(command)) state.steered = true;
   const options = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
   if (options === undefined) return [];
   return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text, label]) => ({
@@ -324,6 +364,7 @@ function gitPosts(args: string[], stdin: Stdin | undefined, cwd: string, written
     kind: "commit",
     text,
     cwd: dir,
+    ...(plain ? { message: true } : {}),
   }));
 }
 

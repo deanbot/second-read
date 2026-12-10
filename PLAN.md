@@ -75,7 +75,12 @@ So the check has to run **before** a post goes out, and it can't rely on the per
 - **git:** `commit-msg` checks the message. `pre-push` checks the messages and added lines of the commits being
   pushed, and the names the remote's branches and tags get; a deletion is never refused. A merge's added lines are
   the ones in none of its parents, as in a conflict resolution. `second-read hooks install` adds them to a
-  repository, alongside any hooks already there.
+  repository, alongside any hooks already there. In a repository whose remotes all stay on the machine (none, or
+  only plain paths and `file://` URLs, read through `git remote get-url` so `insteadOf` counts), `commit-msg` and
+  the plugin's commit and tag message check skip, the plugin only where `pre-push` is second-read's; a push to a
+  local URL is skipped too. Anything unreadable counts as leaving. `pre-push` checks every message a push sends out,
+  so a skipped one is checked when it first leaves. `check_local_commits = true` in the user's own file turns the
+  skip off.
 - **`gh` shim:** a `gh` placed ahead of the real one on `PATH`. For `issue|pr create|edit|comment` and
   `pr review`, it checks `--title`, `--body`, `--body-file` and stdin bodies, then runs the real `gh` unchanged.
   It checks the `--comment` of `issue|pr close|reopen` and the merge commit message and `--author-email` of
