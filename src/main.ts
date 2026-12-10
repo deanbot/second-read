@@ -721,6 +721,14 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `and try again.\n`
     );
   }
+  const shell = posts.find((p) => p.unreadShell !== undefined)?.unreadShell;
+  if (shell !== undefined) {
+    return (
+      `second-read: it can't find the script \`${shell}\` runs, so it can't tell which commands run or what they ` +
+      `post.\nNothing was posted; give the script to bash, sh, zsh, dash or ksh with -c and options written out, or ` +
+      `run its commands directly, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (
