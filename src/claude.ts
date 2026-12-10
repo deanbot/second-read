@@ -17,6 +17,8 @@ export interface Post {
   file?: string;
   // A name the post gives, such as a repository's, checked as a branch name is.
   name?: boolean;
+  // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
+  unreadWrapper?: { wrapper: string; option: string };
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -46,7 +48,14 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       const script = args.join(" ");
       if (!script.includes(UNKNOWN)) posts.push(...scriptPosts(script, dir, home, written));
     } else if (words[0] === UNREAD_POSTER) {
-      posts.push({ where: "this command", kind: "commit", text: words[1]!, cwd: dir });
+      const [, wrapper, option] = words as [string, string, string];
+      posts.push({
+        where: "this command",
+        kind: "commit",
+        text: unknown(`what ${wrapper} ${option} runs`),
+        cwd: dir,
+        unreadWrapper: { wrapper, option },
+      });
     } else if (name === "gh") {
       posts.push(...ghPosts(args, stdin, dir, written));
     } else if (name === "git") {
@@ -98,7 +107,7 @@ const SUDO: Options = {
   valued: "CDgpRrTtUu",
   long: [
     "askpass", "bell", "background", "edit", "set-home", "help", "login", "remove-timestamp", "reset-timestamp",
-    "list", "non-interactive", "preserve-groups", "stdin", "shell", "version", "validate",
+    "list", "no-update", "non-interactive", "preserve-groups", "stdin", "shell", "version", "validate",
   ],
   longValued: [
     "close-from", "chdir", "group", "host", "prompt", "chroot", "role", "command-timeout", "type", "other-user",
@@ -145,16 +154,16 @@ function unwrap(words: string[]): string[] {
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
     if (options === undefined) return words.slice(i);
     let replace: string | undefined;
-    let split: string | undefined;
+    let split = false;
     const past = pastOptions(words, i + 1, options, (flag, value) => {
-      // env -S splits its value into the command and the first of its arguments.
-      if (name === "env" && (flag === "S" || flag === "split-string")) split = value;
+      // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
+      if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
       if (name !== "xargs") return;
       if (flag === "I" || flag === "J") replace = value;
       if (flag === "i" || flag === "replace") replace = value || "{}";
     });
-    if (typeof past === "string") return unreadCommand(words.slice(i + 1), `${name} ${past}`);
-    if (split !== undefined) return unreadCommand([split, ...words.slice(past)], "env -S");
+    if (typeof past === "string") return unreadCommand(name!, past);
+    if (split) return unreadCommand(name!, "-S");
     i = past;
     if (name === "xargs") {
       // xargs adds arguments from its input, so the command's text is filled in only when it runs.
@@ -166,15 +175,14 @@ function unwrap(words: string[]): string[] {
   }
 }
 
-// What's known of a command past an option that hides where it starts: if gh or git is among the words, the command
-// is read as one that posts what the shell fills in, so it's refused unread.
-function unreadCommand(rest: string[], option: string): string[] {
-  const poster = rest.some((w) => w.split(/\s+/).some((part) => /^(gh|git)(\.exe)?$/i.test(basename(part))));
-  if (!poster) return [unknown(`the command after ${option}`)];
-  return [UNREAD_POSTER, unknown(`what ${option} runs`)];
+// A command past an option that hides where it starts is read as one that posts what it can't read, so the call is
+// refused unread, whatever words follow: a post can be anywhere in them, inside a script or a string. The words
+// carry the wrapper as written and the option, for a refusal that names them.
+function unreadCommand(wrapper: string, option: string): string[] {
+  return [UNREAD_POSTER, wrapper, option];
 }
 
-// The name unreadCommand gives a command that may post, read as one whose whole text is unknown.
+// The name unreadCommand gives a command it can't read, read as one whose whole text is unknown.
 const UNREAD_POSTER = unknown("a command second-read can't read");
 
 // The index past a command's options, as in `sudo -u someone`, or the option it doesn't know, as written.

@@ -199,17 +199,30 @@ test("bashPosts reads a command behind a wrapper option it doesn't know, or one 
     `sudo -h git commit -m "Behind"`,
     `sudo --ignore-environment=x gh pr comment 1 -b "Behind"`,
     `nohup -x gh pr comment 1 -b "Behind"`,
-    // env -S makes its value the command, so what runs is read from a string env splits.
+    // Whatever follows, a script or an eval included.
+    `sudo -h x bash -c 'cd /x;git commit -m M'`,
+    `sudo -h x bash -c 'echo $(git commit -m M)'`,
+    `env -Z sh -c 'true;gh pr comment 1 -b M'`,
+    `sudo -h x eval 'g""it commit -m M'`,
+    `sudo -Z ls -la`,
+    // env -S builds the command from its value, by env's own quoting and expansion.
     `env -S 'git commit -m Behind'`,
     `env -iS x git commit -m "Behind"`,
     `env --split-string='gh pr comment 1 -b Behind'`,
+    `env -S 'git\\_commit\\_-m\\_M'`,
+    `env -S '"git" commit -m M'`,
+    `env -S "'git' commit -m M"`,
+    `G=git env -S '\${G} commit -m M'`,
+    `env -S 'g\\it commit -m M'`,
+    `env -S 'ls -la'`,
   ]) {
     const posts = texts(command);
     assert.equal(posts.length, 1, command);
     assert.ok(posts[0]![1]!.includes(UNKNOWN), command);
   }
-  // Nothing that could post is behind it, so there's nothing to refuse.
-  assert.deepEqual(texts(`sudo -Z ls -la`), []);
+  // An option sudo documents is read through.
+  assert.deepEqual(texts(`sudo --no-update bash -c 'cd /x;git commit -m M'`), [["this commit message", "M"]]);
+  assert.deepEqual(texts(`sudo -N git commit -m M`), [["this commit message", "M"]]);
 });
 
 test("bashPosts reads text xargs adds as text the shell fills in", () => {

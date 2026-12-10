@@ -108,11 +108,24 @@ test("the hook finds the git commit behind a wrapper and checks its message, how
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
     assert.equal(hook(bash(`${wrapper} git commit -m "${CLEAN}"`)).denied, false, command);
   }
-  // Past an option it doesn't know, where the command starts isn't known, so the call is refused unread.
-  for (const command of [`env -Z git commit -m "${CLEAN}"`, `sudo --no-such-option gh pr comment 1 -b "${CLEAN}"`]) {
-    assert.match(hook(bash(command)).reason, /can't check what this command posts/, command);
+  // Past an option it doesn't know, where the command starts isn't known, so the call is refused unread, and the
+  // refusal names the wrapper and option, and what to write instead.
+  for (const [command, form] of [
+    [`env -Z git commit -m "${CLEAN}"`, "`env -Z`"],
+    [`sudo --no-such-option gh pr comment 1 -b "${CLEAN}"`, "`sudo --no-such-option`"],
+    [`sudo -h host ls -la`, "`sudo -h`"],
+  ] as const) {
+    const reason = hook(bash(command)).reason;
+    assert.ok(reason.includes(`${form} isn't an option second-read can read past`), reason);
+    assert.match(reason, /Nothing was posted; run the command without (env|sudo), cd to the folder first/);
   }
-  assert.equal(hook(bash(`sudo -Z ls -la`)).denied, false);
+  const split = hook(bash(`env -S 'git commit -m M'`)).reason;
+  assert.match(split, /`env -S` isn't an option second-read can read past/);
+  assert.match(split, /write the command out in full without -S/);
+  // An option holding a private term is masked, as everything in a refusal is.
+  const masked = hook(bash(`sudo --${TERM} git commit -m "${CLEAN}"`)).reason;
+  assert.match(masked, /`sudo --\[private term\]`/);
+  assert.doesNotMatch(masked, new RegExp(TERM));
 });
 
 test("the hook checks posts inside substitutions, and files the command writes first", () => {

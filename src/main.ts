@@ -654,6 +654,19 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   }
   if (posts.length === 0) return undefined;
   if (userFile instanceof Error) throw userFile;
+  const wrapped = posts.find((p) => p.unreadWrapper !== undefined)?.unreadWrapper;
+  if (wrapped !== undefined) {
+    const form = `\`${wrapped.wrapper} ${wrapped.option}\``;
+    const fix =
+      wrapped.option === "-S"
+        ? `write the command out in full without -S`
+        : `run the command without ${wrapped.wrapper}, cd to the folder first in place of an option that changes ` +
+          `folder, or give the option's value as --name=value`;
+    return (
+      `second-read: ${form} isn't an option second-read can read past, so it can't tell which command runs or ` +
+      `what it posts.\nNothing was posted; ${fix}, and try again.\n`
+    );
+  }
   const unread = posts.filter((p) => p.text.includes(UNKNOWN));
   if (unread.length > 0) {
     const rows = unread.map((p) => `  ${p.where}: ${firstUnknown(p.text)}\n`);

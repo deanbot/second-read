@@ -265,7 +265,9 @@ in the command, or in a file and pass its path, and name each asset.
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`,
 `exec`, `command` and `nohup`, by name or path, with a value joined on, after `=`, or as the next word. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
-so a call that names `gh` or `git` there is denied as one it can't read.
+so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
+write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's
+value as `--name=value`, or for `env -S`, the command written out in full.
 
 ### The model check
 
