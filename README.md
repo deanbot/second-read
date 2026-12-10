@@ -327,7 +327,8 @@ read when it's a here-document, a here-string or what `echo -e`, `echo -E` or `p
 redirection of the command's input; other input, or none, is denied as a script it can't read. A plain `echo` with a
 backslash prints differently in zsh and bash, so its text isn't known. A script file (`bash script.sh`) isn't read,
 unless it names the shell's input, as `/dev/stdin` does. An option a shell doesn't document, a word before the script
-that the shell fills in, and a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an
+with any part the shell fills in (`bash -o $X`, or a script file's path such as `"$D"/x.sh`; write the path out, or
+`cd` to its folder first), and a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an
 option or its input are denied as scripts it can't find. A login or interactive shell, one given a startup file by
 option or by `BASH_ENV`, `ENV` or `ZDOTDIR`, and every zsh, which reads its `.zshenv`, run a file first that can
 change folder. Past an

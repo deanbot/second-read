@@ -386,8 +386,12 @@ test("bashPosts reads a word the shell fills in before a shell's script as one i
     assert.ok(unreadShell(command) !== undefined, command);
   }
   assert.ok(unreadInput(`bash < <(echo 'git commit -m M')`) !== undefined);
-  // A script file whose last part is written out is a script file, and after -b, zsh's end of options, so is -c.
-  assert.deepEqual(texts(`bash "$HOME"/x.sh`), []);
+  // Any part the shell fills in may split the word into options, so a script file's path with one is unread too.
+  for (const command of [`bash $D/x.sh`, `bash "$D"/x.sh`, `bash "$HOME"/x.sh`, `tcsh $D/x.csh`, `bash -s $X`]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  // A path written out is a script file, and after -b, zsh's end of options, so is -c.
+  assert.deepEqual(texts(`bash ./x.sh`), []);
   assert.deepEqual(texts(`zsh -b -c 'git commit -m M'`), []);
 });
 
@@ -401,7 +405,7 @@ test("bashPosts reads a script file that names the shell's input as that input",
   ]) {
     assert.deepEqual(texts(command), message, command);
   }
-  for (const command of [`bash /dev/fd/3 3<<< 'git commit -m M'`, `bash /proc/self/fd/3`, `bash "$D"/stdin`]) {
+  for (const command of [`bash /dev/fd/3 3<<< 'git commit -m M'`, `bash /proc/self/fd/3`]) {
     assert.ok(unreadInput(command) !== undefined || unreadShell(command) !== undefined, command);
   }
 });

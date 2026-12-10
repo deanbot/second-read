@@ -262,11 +262,11 @@ function scanShell(options: ShellOptions, args: string[]): ShellScan {
   let i = 0;
   for (; i < args.length; i++) {
     const word = args[i]!;
-    // A word the shell fills in may be an option, or several. One that starts with "-" or "+", or whose last part the
-    // shell fills in, is read as one; another is the script after -c, or a script file whose name is written out.
+    // A word with a part the shell fills in may split into an option, or several, wherever that part is. After -c, one
+    // that doesn't start as an option is read as the script, which is read as one the shell fills in.
     if (word.includes(UNKNOWN)) {
-      if (/^[-+]/.test(word) || (!command && hiddenName(word))) return { unread: word };
-      break;
+      if (command && !/^[-+]/.test(word)) break;
+      return { unread: word };
     }
     if (word === "--" || word === "-") {
       trace[i] = "end";
@@ -356,11 +356,6 @@ function scanShells(candidates: ShellOptions[], args: string[]): ShellScan {
 // A script file's path that names the shell's own input, or another of its open files, which the shell reads as the
 // script: "input" for standard input, "other" for another file descriptor.
 function inputPath(file: string, dir: string): "input" | "other" | undefined {
-  // The part the shell fills in may lead to any folder, so only the written-out last part is known.
-  if (file.includes(UNKNOWN)) {
-    const tail = file.slice(Math.max(file.lastIndexOf(UNKNOWN_END), file.lastIndexOf("/")) + 1);
-    return /^(stdin|\d+)$/.test(tail) ? "other" : undefined;
-  }
   const path = resolve(dir, file);
   const fd = /^\/dev\/fd\/(\d+)$/.exec(path) ?? /^\/proc\/.+\/fd\/(\d+)$/.exec(path);
   if (path === "/dev/stdin" || (fd !== null && Number(fd[1]) === 0)) return "input";
@@ -384,7 +379,7 @@ function shellPosts(
   if (candidates === undefined) {
     // A shell the parser doesn't read is left alone only when it's given a script file, and nothing else.
     const file = args[0];
-    if (file === undefined || /^[-+]/.test(file) || hiddenName(file) || inputPath(file, dir) !== undefined) {
+    if (file === undefined || /^[-+]/.test(file) || file.includes(UNKNOWN) || inputPath(file, dir) !== undefined) {
       return [unreadShell(shell, args[0] ?? "", dir)];
     }
     return [];
@@ -400,7 +395,6 @@ function shellPosts(
   }
   if (args[i] !== undefined && !scan.input) {
     const file = args[i]!;
-    if (hiddenName(file)) return [unreadShell(shell, file, dir)];
     const named = inputPath(file, dir);
     if (named === "other") return [unreadInput(shell, dir, state)];
     if (named === undefined) return [];

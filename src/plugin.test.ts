@@ -168,7 +168,7 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   assert.match(option, /it can't find the script `bash -Z` runs/);
   assert.match(
     option,
-    /Nothing was posted; give the script to bash, sh, zsh, dash or ksh with -c and options written out, or run its commands directly, and try again\./,
+    /Nothing was posted; give the script to bash, sh, zsh, dash or ksh with -c and options written out, write a script file's path out or cd to its folder first, or run its commands directly, and try again\./,
   );
   assert.match(hook(bash(`tcsh -c 'git commit -m M'`)).reason, /it can't find the script `tcsh -c` runs/);
   assert.match(hook(bash(`busybox sh -c 'git commit -m M'`)).reason, /it can't find the script `busybox sh -c` runs/);
@@ -248,6 +248,8 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `export ZDOTDIR=../public; zsh -c 'git commit -m "${LEAKY}"'`,
     `exec -l bash -c 'git commit -m "${LEAKY}"'`,
     `exec -a -bash bash -c 'git commit -m "${LEAKY}"'`,
+    `env -a -bash bash -c 'git commit -m "${LEAKY}"'`,
+    `env --argv0=-sh sh -c 'git commit -m "${LEAKY}"'`,
     `zsh -c 'git commit -m "${LEAKY}"'`,
     `ksh -E -c 'git commit -m "${LEAKY}"'`,
   ]) {
