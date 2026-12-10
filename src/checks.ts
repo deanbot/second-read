@@ -327,8 +327,9 @@ function homePrefixes(identity: Identity): Set<string> {
 }
 
 function pathSpan(category: Category, m: RegExpExecArray | RegExpMatchArray): Span {
-  // A path that ends in a "." or ".." segment keeps it: it's part of the path, not the sentence's punctuation.
-  const text = /\/\.\.?$/.test(m[0]) ? m[0] : m[0].replace(TRAILING_PUNCTUATION, "");
+  // A path that ends in a "." or ".." segment keeps it, in either slash: it's part of the path, not the sentence's
+  // punctuation. Only what follows it is trimmed.
+  const text = /^(.*[\\/]\.\.?)[.,:;!?]*$/.exec(m[0])?.[1] ?? m[0].replace(TRAILING_PUNCTUATION, "");
   return { category, start: m.index!, end: m.index! + text.length };
 }
 

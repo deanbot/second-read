@@ -79,7 +79,23 @@ test("a path is matched against allowed_paths with . and .. resolved and repeate
   const parent = found("at /tmp/fixtures/..", { allowedPaths: ["/tmp/fixtures"] });
   assert.deepEqual(parent, [["temp folder", "/tmp/fixtures/.."]]);
   assert.deepEqual(found("See ~/notes/x."), [["home path", "~/notes/x"]]);
-  assert.deepEqual(found("See ~/notes/..."), [["home path", "~/notes/"]]);
+  assert.deepEqual(found("See ~/notes/..."), [["home path", "~/notes/.."]]);
+  // Punctuation after a final "." or ".." segment is the sentence's; the segment stays, in either slash.
+  for (const [path, kept] of [
+    ["~/.tool/..?", "~/.tool/.."],
+    ["~/.tool/..!", "~/.tool/.."],
+    ["~/.tool/..:", "~/.tool/.."],
+    ["~/.tool/x/../..?", "~/.tool/x/../.."],
+    ["~/.tool/x/../...", "~/.tool/x/../.."],
+    ["%USERPROFILE%\\.tool\\..", "%USERPROFILE%\\.tool\\.."],
+    ["%USERPROFILE%\\.tool\\..?", "%USERPROFILE%\\.tool\\.."],
+  ]) {
+    assert.deepEqual(found(`at ${path}`, tool), [["home path", kept]], path);
+  }
+  assert.deepEqual(found("at ~/.tool/x/.?", tool), [], "~/.tool/x/.?");
+  assert.deepEqual(found("at /tmp/fixtures/../..?", { allowedPaths: ["/tmp/fixtures"] }), [
+    ["temp folder", "/tmp/fixtures/../.."],
+  ]);
   // The same in a temp folder.
   const fixtures = { allowedPaths: ["/tmp/fixtures"] };
   assert.deepEqual(found("at /tmp/fixtures/../out.log", fixtures), [["temp folder", "/tmp/fixtures/../out.log"]]);
