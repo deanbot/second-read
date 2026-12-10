@@ -22,9 +22,9 @@ mkdirSync(home, { recursive: true });
 mkdirSync(config, { recursive: true });
 writeFileSync(join(config, "config.toml"), 'terms = ["example-private-project"]\n');
 
-function run(args: string[], input: string) {
+function run(args: string[], input: string, where = { cwd, config }) {
   return spawnSync(process.execPath, [cli, ...args], {
-    cwd,
+    cwd: where.cwd,
     input,
     encoding: "utf8",
     env: {
@@ -33,10 +33,34 @@ function run(args: string[], input: string) {
       USERPROFILE: home,
       XDG_CONFIG_HOME: join(scratch, "xdg"),
       APPDATA: join(scratch, "appdata"),
-      SECOND_READ_CONFIG_DIR: config,
+      SECOND_READ_CONFIG_DIR: where.config,
     },
   });
 }
+
+test("allowed_paths resolves . and .. before matching, in the user's file and a repository's alike", () => {
+  const allow = 'allowed_paths = ["~/.tool"]\n';
+  const userConfig = join(scratch, "config-tool");
+  const userRepo = join(scratch, "repo-plain");
+  const repoConfig = join(scratch, "config-plain");
+  const repo = join(scratch, "repo-tool");
+  for (const dir of [userConfig, repoConfig, join(userRepo, ".git"), join(repo, ".git")]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(join(userConfig, "config.toml"), allow);
+  writeFileSync(join(repoConfig, "config.toml"), "");
+  writeFileSync(join(repo, ".second-read.toml"), allow);
+  for (const where of [{ cwd: userRepo, config: userConfig }, { cwd: repo, config: repoConfig }]) {
+    for (const path of ["~/.tool/../.ssh/id_rsa", "~/.tool/./../x", "$HOME/.tool/../.ssh/id_rsa", "~/../x"]) {
+      const result = run(["check", "--kind", "commit"], `Read ${path} (#1)\n`, where);
+      assert.equal(result.status, 1, `${path} in ${where.cwd}: ${result.stdout}${result.stderr}`);
+    }
+    for (const path of ["~/.tool/a/../b", "~/.tool//a", "$HOME/.tool/a/../b"]) {
+      const result = run(["check", "--kind", "commit"], `Read ${path} (#1)\n`, where);
+      assert.equal(result.status, 0, `${path} in ${where.cwd}: ${result.stdout}${result.stderr}`);
+    }
+  }
+});
 
 test("the CLI is built", () => {
   assert.ok(existsSync(cli), `${cli} is missing; run npm run build`);
