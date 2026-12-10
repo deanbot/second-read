@@ -172,7 +172,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   const { identity, rules } = options;
   const folded = fold(input);
   const allowedWords = new Set(rules.allowedWords.map((w) => collapse(fold(w).text)));
-  const allowedPaths = [...DEFAULT_ALLOWED_PATHS, ...rules.allowedPaths].map(canonicalPath);
+  const allowedPaths = allowedFolders([...DEFAULT_ALLOWED_PATHS, ...rules.allowedPaths]);
   const allowedEmails = [...DEFAULT_ALLOWED_EMAILS, ...rules.allowedEmails].map(globPattern);
 
   const spans: Span[] = [];
@@ -188,7 +188,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   for (const m of input.matchAll(tilde)) {
     const span = pathSpan("home path", m);
     const path = canonicalPath("~" + input.slice(m.index + m[0].length - m[1]!.length, span.end));
-    if (path === "~" || isAllowedPath(path, allowedPaths)) allowed.push([span.start, span.end]);
+    if (path.written === "~" || isAllowedPath(path, allowedPaths)) allowed.push([span.start, span.end]);
     else spans.push(span);
   }
 
@@ -297,10 +297,11 @@ function isNoreply(email: string): boolean {
 }
 
 // An allowed path that takes in the whole home folder or a whole temp folder, which leaves that check nothing to do:
-// "~" in any spelling, a temp folder's root, or a folder above one, such as "/var".
+// "~" in any spelling, a temp folder's root, or a folder above one, such as "/var", ".." resolved. An entry whose ".."
+// climbs above "~" or the root counts too.
 export function isBlanketPath(path: string): boolean {
-  const allowed = [canonicalPath(path)];
-  return ["~", ...TEMP_FOLDERS].some((root) => isAllowedPath(root, allowed));
+  const { resolved } = canonicalPath(path);
+  return resolved === undefined || ["~", ...TEMP_FOLDERS].some((root) => isInside(root, resolved));
 }
 
 // An allowed email pattern with no fixed domain: "*@*", "someone@*", "*@*.com". The domain must be written out,
@@ -326,7 +327,9 @@ function homePrefixes(identity: Identity): Set<string> {
 }
 
 function pathSpan(category: Category, m: RegExpExecArray | RegExpMatchArray): Span {
-  const text = m[0].replace(TRAILING_PUNCTUATION, "");
+  // A path that ends in a "." or ".." segment keeps it, in either slash: it's part of the path, not the sentence's
+  // punctuation. Only what follows it is trimmed.
+  const text = /^(.*[\\/]\.\.?)[.,:;!?]*$/.exec(m[0])?.[1] ?? m[0].replace(TRAILING_PUNCTUATION, "");
   return { category, start: m.index!, end: m.index! + text.length };
 }
 
@@ -397,15 +400,49 @@ function toFindings(input: string, spans: Span[]): Finding[] {
   });
 }
 
-function canonicalPath(path: string): string {
-  const p = path
-    .replaceAll("\\", "/")
-    .replace(/^(?:\$HOME|\$\{HOME\}|%USERPROFILE%)(?=\/|$)/, "~");
-  return trimSlash(p);
+// A path in one spelling, as it's matched against `allowed_paths`: forward slashes, "~" for the home folder in any
+// spelling, and no "." segment, repeated slash or trailing slash. `written` keeps each ".." where it was written;
+// `resolved` is the path it names, with each ".." taking off the segment before it, and undefined when a ".." climbs
+// above the first segment ("~", or the root).
+interface CanonicalPath {
+  written: string;
+  resolved: string | undefined;
 }
 
-function isAllowedPath(path: string, allowed: string[]): boolean {
-  return allowed.some((a) => path === a || path.startsWith(a + "/"));
+function canonicalPath(path: string): CanonicalPath {
+  const [first = "", ...rest] = path
+    .replaceAll("\\", "/")
+    .replace(/^(?:\$HOME|\$\{HOME\}|%USERPROFILE%)(?=\/|$)/, "~")
+    .split("/");
+  const written: string[] = [];
+  const resolved: string[] = [];
+  let climbed = false;
+  for (const segment of rest) {
+    if (segment === "" || segment === ".") continue;
+    written.push(segment);
+    if (segment !== "..") resolved.push(segment);
+    else if (resolved.length > 0) resolved.pop();
+    else climbed = true;
+  }
+  const join = (segments: string[]) => [first, ...segments].join("/") || "/";
+  return { written: join(written), resolved: climbed ? undefined : join(resolved) };
+}
+
+// A path is allowed by an entry when the path as written and the path it names are both inside that entry, so a ".."
+// never takes a path out of the allowed folder it was written under.
+function isAllowedPath(path: CanonicalPath, allowed: string[]): boolean {
+  const { written, resolved } = path;
+  return resolved !== undefined && allowed.some((a) => isInside(written, a) && isInside(resolved, a));
+}
+
+function isInside(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(folder.endsWith("/") ? folder : folder + "/");
+}
+
+// The allowed folders, resolved. An entry whose ".." climbs above its first segment names no folder, and allows
+// nothing.
+function allowedFolders(entries: string[]): string[] {
+  return entries.flatMap((entry) => canonicalPath(entry).resolved ?? []);
 }
 
 function globPattern(glob: string): RegExp {
