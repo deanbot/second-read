@@ -7,6 +7,7 @@ import { fakeClaude, transcript } from "./fake-claude.test.ts";
 import {
   ground,
   judgeInput,
+  judgePost,
   judgeRefusal,
   modelCheck,
   parseVerdict,
@@ -196,6 +197,22 @@ test("a verdict that quotes nothing from the post is asked once more, and goes o
   fake.mode("flagged,private");
   assert.match(judgeRefusal(texts, path, options)!, /found what the user said[^]*"It goes before a family visit\."/);
   assert.equal(fake.calls().length, 2);
+  fake.mode("clean");
+});
+
+test("judgePost, which the hook and the eval share, says how each post was grounded", () => {
+  const input = judgeInput([TURN], texts);
+  const stage = (modes: string) => {
+    fake.mode(modes);
+    const judged = judgePost(input, texts, options);
+    return typeof judged === "string" ? judged : [judged.stage, judged.found.length];
+  };
+  assert.deepEqual(stage("clean"), ["clean", 0]);
+  assert.deepEqual(stage("private"), ["first", 1]);
+  assert.deepEqual(stage("flagged,private"), ["retry", 1]);
+  assert.deepEqual(stage("elsewhere,clean"), ["ungrounded", 0]);
+  assert.deepEqual(stage("flagged"), ["ungrounded", 0]);
+  assert.match(stage("flagged,fail") as string, /claude exited with 1/);
   fake.mode("clean");
 });
 

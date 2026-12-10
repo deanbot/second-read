@@ -285,25 +285,11 @@ export function judgeRefusal(
     }
     return undefined;
   }
-  const input = judgeInput(recentTurns(turns.typed), texts);
-  // A finding counts only when the words it quotes are in the post. A verdict that flags the post without quoting
-  // it is asked once more, within the same time; if it still quotes nothing from the post, the post goes on, since
-  // the writer would have nothing to change.
-  const budget = options.timeoutMs ?? TIMEOUT_MS;
-  const start = Date.now();
-  let found: Grounded[] = [];
-  for (const retry of [false, true]) {
-    const timeoutMs = budget - (Date.now() - start);
-    if (timeoutMs <= 0) return failed(`it took longer than ${Math.round(budget / 1000)} seconds`);
-    const verdict = judge(input, { ...options, timeoutMs, retry });
-    if (typeof verdict === "string") return failed(verdict);
-    if (!verdict.flagged) return undefined;
-    found = ground(verdict.findings, texts);
-    if (found.length > 0) break;
-  }
-  if (found.length === 0) return undefined;
+  const judged = judgePost(judgeInput(recentTurns(turns.typed), texts), texts, options, judge);
+  if (typeof judged === "string") return failed(judged);
+  if (judged.found.length === 0) return undefined;
   const quote = options.quote ?? JSON.stringify;
-  const rows = found.map(
+  const rows = judged.found.map(
     (f) => `  ${f.where}: ${quote(f.lines)}\n    carries what the user said: ${quote(f.user)}\n`,
   );
   return (
@@ -313,9 +299,40 @@ export function judgeRefusal(
   );
 }
 
+// How a post was judged: the findings that refuse it, if any, and how the asking went. "clean" is a first verdict
+// that flags nothing; "first" and "retry" are the asking whose findings were in the post; "ungrounded" is a post
+// flagged with no finding in it after both askings, which goes on.
+export interface Judgment {
+  found: Grounded[];
+  stage: "clean" | "first" | "retry" | "ungrounded";
+}
+
+// A finding counts only when the words it quotes are in the post. A verdict that flags the post without quoting it
+// is asked once more, within the same time; if it still quotes nothing from the post, the post goes on, since the
+// writer would have nothing to change. A string is why the model couldn't give a verdict.
+export function judgePost(
+  input: string,
+  texts: { where: string; text: string }[],
+  options: JudgeOptions,
+  judge: (input: string, options: JudgeOptions) => Judged | string = runJudge,
+): Judgment | string {
+  const budget = options.timeoutMs ?? TIMEOUT_MS;
+  const start = Date.now();
+  for (const retry of [false, true]) {
+    const timeoutMs = budget - (Date.now() - start);
+    if (timeoutMs <= 0) return `it took longer than ${Math.round(budget / 1000)} seconds`;
+    const verdict = judge(input, { ...options, timeoutMs, retry });
+    if (typeof verdict === "string") return verdict;
+    if (!verdict.flagged) return { found: [], stage: retry ? "ungrounded" : "clean" };
+    const found = ground(verdict.findings, texts);
+    if (found.length > 0) return { found, stage: retry ? "retry" : "first" };
+  }
+  return { found: [], stage: "ungrounded" };
+}
+
 // A finding found in the post: where the text goes, the lines of the writer's own text that hold the words the
 // model quoted, and the user's words they carry.
-interface Grounded {
+export interface Grounded {
   where: string;
   lines: string;
   user: string;
