@@ -28,6 +28,8 @@ export interface Post {
   unreadName?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
   unreadScript?: string;
+  // For a shell that reads its script from input the parser doesn't know, the shell as written.
+  unreadInput?: string;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -67,8 +69,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       else state.steered = true;
     } else if (name === "popd") {
       state.steered = true;
-    } else if (/^(ba|z|da|k)?sh$/.test(name) && args[0] === "-c" && args[1] !== undefined) {
-      posts.push(...innerPosts(args[1], `${words[0]} -c ${shown(args[1])}`, dir, home, written, state));
+    } else if (/^(ba|z|da|k)?sh$/.test(name)) {
+      posts.push(...shellPosts(words[0]!, args, stdin, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
@@ -107,6 +109,79 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     }
   }
   return posts;
+}
+
+// A shell's short options, from the bash, dash, zsh and ksh documentation together: `SHELL_FLAGS` take no value, and
+// o, O and R take the next word (set's -o name, bash's -O shopt name, ksh's -R file). c and s are read on their own.
+// Each may also be given with "+", which turns it off.
+const SHELL_FLAGS = "abefhiklmnprtuvxBCDEGHIPTVq";
+const SHELL_VALUED = "oOR";
+// Their long options: bash's, with zsh's --emacs, --vi and --no-rcs. `SHELL_LONG_VALUED` take the next word.
+const SHELL_LONG = [
+  "debugger", "dump-po-strings", "dump-strings", "help", "login", "noediting", "noprofile", "norc", "posix",
+  "pretty-print", "restricted", "verbose", "version", "emacs", "vi", "no-rcs",
+];
+const SHELL_LONG_VALUED = ["rcfile", "init-file"];
+
+// The posts of a command bash, sh, zsh, dash or ksh runs: a script given with -c, as in bash -lc '…', or one it reads
+// from its input, as in a here-document or echo '…' | bash, when no script file is named. A script file is left as
+// it is. A login or interactive shell, or one given a startup file, runs that file first, which can change folder.
+function shellPosts(
+  shell: string,
+  args: string[],
+  stdin: Stdin | undefined,
+  dir: string,
+  home: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
+  let command = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === "--" || word === "-") {
+      i++;
+      break;
+    }
+    if (word.startsWith("--")) {
+      const long = word.slice(2);
+      if (SHELL_LONG_VALUED.includes(long)) i++;
+      else if (!SHELL_LONG.includes(long)) return [unreadShellOption(shell, word, dir)];
+      if (long === "login" || SHELL_LONG_VALUED.includes(long)) state.steered = true;
+      continue;
+    }
+    if (!/^[-+]./.test(word)) break;
+    for (const flag of word.slice(1)) {
+      if (flag === "c" && word.startsWith("-")) command = true;
+      else if (SHELL_VALUED.includes(flag)) i++;
+      else if (flag !== "s" && !SHELL_FLAGS.includes(flag)) return [unreadShellOption(shell, word, dir)];
+      if ((flag === "l" || flag === "i") && word.startsWith("-")) state.steered = true;
+    }
+  }
+  if (command) {
+    const script = args[i];
+    if (script === undefined) return [];
+    return innerPosts(script, `${shell} -c ${shown(script)}`, dir, home, written, state);
+  }
+  if (args[i] !== undefined && !args.slice(0, i).some((a) => /^-[^-]*s/.test(a))) return [];
+  // Input the parser knows, here-document, here-string or what echo or printf prints, is the script; input it knows
+  // nothing of, such as another command's output, isn't.
+  if (stdin !== undefined && "text" in stdin && !stdin.text.trimStart().startsWith(UNKNOWN)) {
+    return innerPosts(stdin.text, `${shell}, reading its input`, dir, home, written, state);
+  }
+  state.steered = true;
+  return [{ where: "this command", kind: "commit", text: unknown("the script it reads"), cwd: dir, unreadInput: shell }];
+}
+
+// A shell's option the parser doesn't know, read as a wrapper's is: where its script starts isn't known.
+function unreadShellOption(shell: string, option: string, dir: string): Post {
+  return {
+    where: "this command",
+    kind: "commit",
+    text: unknown(`what ${shell} ${option} runs`),
+    cwd: dir,
+    unreadWrapper: { wrapper: shell, option },
+  };
 }
 
 // The posts of a script that sh -c or eval runs. A part the outer shell fills in, anywhere in it, as in

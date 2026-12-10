@@ -281,6 +281,51 @@ test("bashPosts reads a script with a part the outer shell fills in as one it ca
   assert.deepEqual(texts(`watch 'git commit -m M'`), [["this commit message", "M"]]);
 });
 
+test("bashPosts reads a shell's options before -c, and a script it reads from its input", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `bash -lc 'git commit -m M'`,
+    `bash -e -c 'git commit -m M'`,
+    `sh -xc 'git commit -m M'`,
+    `bash --norc -c 'git commit -m M'`,
+    `bash --noprofile --norc -ec 'git commit -m M'`,
+    `bash -o pipefail -c 'git commit -m M'`,
+    `bash +x -c 'git commit -m M'`,
+    `bash -O extglob -c 'git commit -m M'`,
+    `bash --rcfile /tmp/example.rc -c 'git commit -m M'`,
+    `zsh -fc 'git commit -m M'`,
+    `dash -c 'git commit -m M'`,
+    `ksh -c 'git commit -m M' name arg`,
+    `bash -c -- 'git commit -m M'`,
+    `echo 'git commit -m M' | bash`,
+    `printf '%s\\n' 'git commit -m M' | sh`,
+    `bash <<< 'git commit -m M'`,
+    `bash -s <<'EOF'\ngit commit -m M\nEOF`,
+    `bash -s -- arg <<'EOF'\ngit commit -m M\nEOF`,
+    `bash <<EOF\ngit commit -m M\nEOF`,
+    `sudo bash -lc 'git commit -m M'`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  // A script file is left as it is.
+  assert.deepEqual(texts(`bash script.sh`), []);
+  assert.deepEqual(texts(`bash -e script.sh arg`), []);
+  // Input the parser doesn't know, or none at all, is read as a script it can't read.
+  for (const command of [`bash`, `curl -s https://example.com/x | bash`, `bash < script.sh`, `bash -s arg`]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.unreadInput !== undefined, command);
+  }
+  // Input with a part the outer shell fills in is read as a -c script with one.
+  for (const command of [`echo "git commit -m $M" | bash`, `bash <<EOF\ngit commit -m $M\nEOF`, `bash -lc "echo $X"`]) {
+    assert.ok(bashPosts(command, repo, home)[0]?.unreadScript !== undefined, command);
+  }
+  // An option the parser doesn't know is one it can't read past.
+  for (const command of [`bash -Z -c 'git commit -m M'`, `bash --no-such-option -c 'git commit -m M'`]) {
+    assert.ok(bashPosts(command, repo, home)[0]?.unreadWrapper !== undefined, command);
+  }
+});
+
 test("bashPosts finds the command bash's time runs in a group or after !", () => {
   for (const command of [
     `time { git commit -m M; }`,

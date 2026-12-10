@@ -319,7 +319,11 @@ front of it. A command's name is matched in any case, so `GIT` is read as `git`.
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
 `"$TOOLS"/git`, is read as that command. A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any
 part the outer shell fills in, such as `bash -c "echo $X"`, is denied the same way, since that part becomes script
-text; single-quote the script so the outer shell leaves it alone, or run its commands directly. Past an
+text; single-quote the script so the outer shell leaves it alone, or run its commands directly. A shell's options
+(bash, sh, zsh, dash and ksh) are read before its `-c` script, as in `bash -lc '…'` or `bash -e -c '…'`. A shell given
+no `-c` and no script file reads its script from its input, which is read when it's a here-document, a here-string or
+what `echo` or `printf` prints; other input, or none, is denied as a script it can't read. A script file
+(`bash script.sh`) isn't read. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
 so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
 write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's

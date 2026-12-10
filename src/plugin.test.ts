@@ -142,6 +142,10 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     `time -p git commit -m "${LEAKY}" | cat`,
     `time -p { git commit -m "${LEAKY}"; }`,
     `time ! git commit -m "${LEAKY}"`,
+    `bash -lc 'git commit -m "${LEAKY}"'`,
+    `sh -xc 'git commit -m "${LEAKY}"'`,
+    `echo 'git commit -m "${LEAKY}"' | bash`,
+    `bash -s <<'EOF'\ngit commit -m "${LEAKY}"\nEOF`,
     `GIT commit -m "${LEAKY}"`,
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
@@ -157,6 +161,11 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   );
   assert.match(hook(bash(`eval "$X"`)).reason, /the script in `eval \$X`/);
   assert.match(hook(bash(`bash -c "echo $X"`)).reason, /the script in `bash -c echo \$X`/);
+  const input = hook(bash(`curl -s https://example.com/x | bash`)).reason;
+  assert.match(input, /`bash` reads its script from input second-read can't read/);
+  assert.match(input, /Nothing was posted; pass the script with -c, or run its commands directly, and try again\./);
+  assert.match(hook(bash(`bash -Z -c 'git commit -m M'`)).reason, /`bash -Z` isn't an option second-read can read past/);
+  assert.equal(hook(bash(`bash script.sh`)).denied, false);
   assert.equal(hook(bash(`bash -c 'echo $X'`)).denied, false);
 });
 
@@ -211,6 +220,10 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     // bash's time runs a group or a negated pipeline as any other.
     `time { cd ../public; git commit -m "${LEAKY}"; }`,
     `time ! git -C ../public commit -m "${LEAKY}"`,
+    // A shell's script is read for its commands, and a login shell runs its profile first.
+    `bash -lc 'cd ../public; git commit -m "${LEAKY}"'`,
+    `bash -c 'cd ../public; git commit -m "${LEAKY}"'`,
+    `bash -l <<'EOF'\ngit commit -m "${LEAKY}"\nEOF`,
   ]) {
     assert.equal(at(command).denied, true, command);
   }
