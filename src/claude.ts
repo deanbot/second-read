@@ -47,7 +47,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words);
+    const words = unwrap(command.words, () => (state.steered = true));
     const name = basename(words[0] ?? "").replace(/\.exe$/i, "");
     const args = words.slice(1);
     const { stdin } = command;
@@ -55,11 +55,6 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
       state.steered = true;
     }
-    // A wrapper's option that can run the command in another folder: env -C or --chdir, sudo -D or --chdir, and
-    // sudo -i's login shell, which starts in the target's home. Any short option cluster with C, D or i counts, so a
-    // misread one means the message is checked now.
-    const wrappers = command.words.slice(0, Math.max(0, command.words.length - words.length));
-    if (wrappers.some((w) => /^-[A-Za-z]*[CDi]/.test(w) || /^--(chdir|login)\b/.test(w))) state.steered = true;
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;
@@ -172,8 +167,10 @@ const WRAPPERS: Record<string, Options> = {
 };
 
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
-// doesn't know leaves where the command starts unknown, so the command is returned as one it can't read.
-function unwrap(words: string[]): string[] {
+// doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
+// called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
+// sudo -R, and sudo -i's login shell, which starts in the target's home.
+function unwrap(words: string[], moved: () => void = () => {}): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
@@ -186,6 +183,8 @@ function unwrap(words: string[]): string[] {
     const past = pastOptions(words, i + 1, options, (flag, value) => {
       // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
       if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
+      if (name === "env" && (flag === "C" || flag === "chdir")) moved();
+      if (name === "sudo" && ["D", "R", "i", "chdir", "chroot", "login"].includes(flag)) moved();
       if (name !== "xargs") return;
       if (flag === "I" || flag === "J") replace = value;
       if (flag === "i" || flag === "replace") replace = value || "{}";

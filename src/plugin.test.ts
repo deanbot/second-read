@@ -173,6 +173,14 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `sudo -D ../public git commit -m "${LEAKY}"`,
     `sudo --chdir=../public git commit -m "${LEAKY}"`,
     `sudo -i git commit -m "${LEAKY}"`,
+    // The option names as the wrapper reads them: a prefix of one, and sudo's chroot.
+    `env --chd ../public git commit -m "${LEAKY}"`,
+    `env --chd=../public git commit -m "${LEAKY}"`,
+    `sudo --chd ../public git commit -m "${LEAKY}"`,
+    `sudo --lo git commit -m "${LEAKY}"`,
+    `sudo -R ../public git commit -m "${LEAKY}"`,
+    `sudo --chroot ../public git commit -m "${LEAKY}"`,
+    `sudo -nR ../public git commit -m "${LEAKY}"`,
   ]) {
     assert.equal(at(command).denied, true, command);
   }
