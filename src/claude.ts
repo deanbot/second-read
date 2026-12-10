@@ -3,11 +3,13 @@
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
-import { parseGh, postNames, postTexts, shortFlag } from "./gh.ts";
+import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
 import { output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
 
 export interface Post {
   where: string;
+  // Where the text goes, for a text read from a file: `where` without the file's path, which stays on the machine.
+  label?: string;
   kind: Kind;
   // Holds UNKNOWN where the shell fills the text in only when the command runs.
   text: string;
@@ -17,6 +19,9 @@ export interface Post {
   file?: string;
   // A name the post gives, such as a repository's, checked as a branch name is.
   name?: boolean;
+  // A message git commit or git tag makes in the repository at `cwd`, which a repository whose remotes never leave
+  // the machine checks when it's pushed rather than now.
+  message?: boolean;
   // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
   unreadWrapper?: { wrapper: string; option: string };
   // For a command whose name the shell fills in, that word as written.
@@ -27,30 +32,46 @@ export interface Post {
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
 export function bashPosts(command: string, cwd: string, home: string): Post[] {
-  return scriptPosts(command, cwd, home, new Map());
+  const state = { steered: false };
+  const posts = scriptPosts(command, cwd, home, new Map(), state);
+  // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
+  // or change its remotes first has every message checked now.
+  if (state.steered) for (const post of posts) delete post.message;
+  return posts;
 }
 
 // The hook runs before the command does, so a file the command writes on its way to posting it is read from the
 // command, never from disk, where it may not exist yet or may hold an older text.
 type Written = Map<string, string>;
 
-function scriptPosts(script: string, cwd: string, home: string, written: Written): Post[] {
+// git commands that set up or change a repository's remotes, or which repository a later command uses.
+const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "worktree"]);
+
+function scriptPosts(script: string, cwd: string, home: string, written: Written, state: { steered: boolean }): Post[] {
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words);
+    const words = unwrap(command.words, () => (state.steered = true));
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     const { stdin } = command;
+    // A variable git reads, such as GIT_DIR, set for one command or for the rest.
+    if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
+      state.steered = true;
+    }
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;
       else if (target !== "-" && !target.includes(UNKNOWN)) dir = resolve(dir, target.replace(/^~(?=\/|$)/, home));
+      // The folder the rest runs in isn't known, so neither is the repository a message goes to.
+      else state.steered = true;
+    } else if (name === "popd") {
+      state.steered = true;
     } else if (/^(ba|z|da|k)?sh$/.test(name) && args[0] === "-c" && args[1] !== undefined) {
-      posts.push(...innerPosts(args[1], `${words[0]} -c ${shown(args[1])}`, dir, home, written));
+      posts.push(...innerPosts(args[1], `${words[0]} -c ${shown(args[1])}`, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
-      posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written));
+      posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
     } else if (words[0] === UNREAD_POSTER) {
       const [, wrapper, option] = words as [string, string, string];
       posts.push({
@@ -71,7 +92,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (name === "gh") {
       posts.push(...ghPosts(args, stdin, dir, written));
     } else if (name === "git") {
-      posts.push(...gitPosts(args, stdin, dir, written));
+      posts.push(...gitPosts(args, stdin, dir, written, state));
     }
     const printed = output({ ...command, words });
     const files = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
@@ -90,12 +111,21 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
 
 // The posts of a script that sh -c or eval runs. One the shell fills in from its start, as in bash -c "$X", is a
 // script whose commands aren't known, so it's read as one it can't read. Any other is read as a script, where an
-// expansion is unknown text as it would be in the command itself.
-function innerPosts(script: string, form: string, dir: string, home: string, written: Written): Post[] {
+// expansion is unknown text as it would be in the command itself. Either way, a script with a part the shell fills in
+// could run in another folder, so the same-call rule holds for the call.
+function innerPosts(
+  script: string,
+  form: string,
+  dir: string,
+  home: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
+  if (script.includes(UNKNOWN)) state.steered = true;
   if (script.trimStart().startsWith(UNKNOWN)) {
     return [{ where: "this command", kind: "commit", text: unknown("the script"), cwd: dir, unreadScript: form }];
   }
-  return scriptPosts(script, dir, home, written);
+  return scriptPosts(script, dir, home, written, state);
 }
 
 // The options a command that runs another one takes, from its own documentation. Short options are letters:
@@ -226,8 +256,10 @@ const WRAPPERS: Record<string, Options> = {
 };
 
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
-// doesn't know leaves where the command starts unknown, so the command is returned as one it can't read.
-function unwrap(words: string[]): string[] {
+// doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
+// called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
+// sudo -R, and sudo -i's login shell, which starts in the target's home.
+function unwrap(words: string[], moved: () => void = () => {}): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
@@ -243,6 +275,8 @@ function unwrap(words: string[]): string[] {
     const past = pastOptions(words, i + 1, options, (flag, value) => {
       // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
       if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
+      if (name === "env" && (flag === "C" || flag === "chdir")) moved();
+      if (name === "sudo" && ["D", "R", "i", "chdir", "chroot", "login"].includes(flag)) moved();
       if ((name === "flock" || name === "script") && (flag === "c" || flag === "command")) shell = value;
       if (name === "watch" && (flag === "x" || flag === "exec")) exec = true;
       if (name !== "xargs") return;
@@ -391,7 +425,13 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
       cwd: dir,
       name: true,
     })),
-    ...postTexts(post, reader(stdin, dir, written)).map(([where, text]) => ({ where, kind: post.kind, text, cwd: dir })),
+    ...postTexts(post, reader(stdin, dir, written)).map(([where, text, label]) => ({
+      where,
+      ...(label === undefined ? {} : { label }),
+      kind: post.kind,
+      text,
+      cwd: dir,
+    })),
   ];
 }
 
@@ -432,15 +472,18 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   method ??= fields.length > 0 || input !== undefined ? "POST" : "GET";
   if (method === "GET" || method === "HEAD") return [];
+  // The endpoint names where the request goes, as --repo does, and an --input file's path stays on the machine, so
+  // the label the model check reads has neither.
   const target = `gh api ${endpoint ?? ""}`.trim();
   const kind = apiKind(endpoint ?? "");
-  const texts: [string, string][] = [];
+  const texts: [where: string, text: string, label: string][] = [];
   for (const { field, typed } of fields) {
     const eq = field.indexOf("=");
     const key = eq < 0 ? field : field.slice(0, eq);
     if (eq < 0 || DESTINATION_KEYS.has(key)) continue;
     const value = field.slice(eq + 1);
-    texts.push([`the ${key} field of ${target}`, typed && value.startsWith("@") ? read(value.slice(1)) : value]);
+    const text = typed && value.startsWith("@") ? read(value.slice(1)) : value;
+    texts.push([`the ${key} field of ${target}`, text, `the ${key} field of this gh api request`]);
   }
   if (endpoint === "graphql") {
     const query = texts.find(([where]) => where.startsWith("the query field"))?.[1];
@@ -448,16 +491,19 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   if (input !== undefined) {
     const text = read(input);
-    const where = input === "-" ? `the body of ${target}` : `the body of ${target}, from ${input}`;
+    const from = input === "-" ? "" : `, from ${input}`;
+    const entry = (at: string, value: string) => {
+      texts.push([`${at}the body of ${target}${from}`, value, `${at}the body of this gh api request`]);
+    };
     let json: unknown;
     try {
       json = JSON.parse(text);
     } catch {
-      texts.push([where, text]);
+      entry("", text);
     }
-    if (json !== undefined) for (const [path, leaf] of leaves(json)) texts.push([`${path} in ${where}`, leaf]);
+    if (json !== undefined) for (const [path, leaf] of leaves(json)) entry(`${path} in `, leaf);
   }
-  return texts.map(([where, text]) => ({ where, kind, text, cwd: dir }));
+  return texts.map(([where, text, label]) => ({ where, label, kind, text, cwd: dir }));
 }
 
 function apiKind(endpoint: string): Kind {
@@ -521,36 +567,54 @@ const GIT_VALUE_OPTIONS = new Set(["-c", "--git-dir", "--work-tree", "--namespac
 
 // The messages git commit and git tag are given. A push is the pre-push hook's to check, since only git knows
 // what it sends.
-function gitPosts(args: string[], stdin: Stdin | undefined, cwd: string, written: Written): Post[] {
+function gitPosts(
+  args: string[],
+  stdin: Stdin | undefined,
+  cwd: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
   let dir = cwd;
+  // Whether the repository the message goes to is surely the one at `dir`: no option before the command but a
+  // -C the hook can follow.
+  let plain = true;
   let i = 0;
   for (; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-C") {
       const to = args[++i];
       if (to !== undefined && !to.includes(UNKNOWN)) dir = resolve(dir, to);
-    } else if (GIT_VALUE_OPTIONS.has(arg)) i++;
-    else if (!arg.startsWith("-")) break;
+      else plain = false;
+    } else if (GIT_VALUE_OPTIONS.has(arg)) {
+      i++;
+      plain = false;
+    } else if (!arg.startsWith("-")) break;
+    else plain = false;
   }
   const command = args[i];
+  if (command !== undefined && GIT_SETUP.has(command)) state.steered = true;
   const options = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
   if (options === undefined) return [];
-  return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text]) => ({
+  return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text, label]) => ({
     where,
+    ...(label === undefined ? {} : { label }),
     kind: "commit",
     text,
     cwd: dir,
+    ...(plain ? { message: true } : {}),
   }));
 }
 
 // Each -m is a paragraph of the one message.
-function messages(args: string[], options: MessageOptions, read: (file: string) => string): [string, string][] {
+function messages(args: string[], options: MessageOptions, read: (file: string) => string): PostText[] {
   const paragraphs: string[] = [];
-  const texts: [string, string][] = [];
+  const texts: PostText[] = [];
   const take = (kind: string, value: string) => {
     if (kind === "message") paragraphs.push(value);
     else if (kind === "trailer") texts.push([`a trailer of ${options.where}`, value]);
-    else if (kind === "file") texts.push([value === "-" ? options.where : `${options.where}, from ${value}`, read(value)]);
+    else if (kind === "file") {
+      texts.push(value === "-" ? [options.where, read(value)] : [`${options.where}, from ${value}`, read(value), options.where]);
+    }
   };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;

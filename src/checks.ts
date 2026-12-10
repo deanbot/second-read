@@ -172,7 +172,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   const { identity, rules } = options;
   const folded = fold(input);
   const allowedWords = new Set(rules.allowedWords.map((w) => collapse(fold(w).text)));
-  const allowedPaths = [...DEFAULT_ALLOWED_PATHS, ...rules.allowedPaths].map(canonicalPath);
+  const allowedPaths = allowedFolders([...DEFAULT_ALLOWED_PATHS, ...rules.allowedPaths]);
   const allowedEmails = [...DEFAULT_ALLOWED_EMAILS, ...rules.allowedEmails].map(globPattern);
 
   const spans: Span[] = [];
@@ -188,7 +188,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   for (const m of input.matchAll(tilde)) {
     const span = pathSpan("home path", m);
     const path = canonicalPath("~" + input.slice(m.index + m[0].length - m[1]!.length, span.end));
-    if (path === "~" || isAllowedPath(path, allowedPaths)) allowed.push([span.start, span.end]);
+    if (path.written === "~" || isAllowedPath(path, allowedPaths)) allowed.push([span.start, span.end]);
     else spans.push(span);
   }
 
@@ -260,16 +260,62 @@ export const MASKED_TERM = "[private term]";
 // The text with every private term in it replaced, matched as the check matches them. It's for what second-read
 // itself prints into an agent's session, never for the text being checked.
 export function maskTerms(input: string, terms: string[]): string {
-  // Terms that overlap are masked as one, so no part of either is left between two masks.
+  let out = input;
+  for (const [start, end] of termRanges(input, terms).reverse()) out = out.slice(0, start) + MASKED_TERM + out.slice(end);
+  return out;
+}
+
+// Whether a private term is in a text, matched as the check matches them.
+export function hasTerm(input: string, terms: string[]): boolean {
+  return termRanges(input, terms).length > 0;
+}
+
+// Whether a private term is on any line the span from `start` to `end` is on. A column there is counted past the
+// term's own letters, so it would tell how long the term is.
+export function onTermLine(input: string, terms: string[], start: number, end: number): boolean {
+  const from = input.lastIndexOf("\n", start - 1) + 1;
+  const to = input.indexOf("\n", end) < 0 ? input.length : input.indexOf("\n", end);
+  return termRanges(input, terms).some(([s, e]) => s <= to && e >= from);
+}
+
+// Where the private terms are in a text, in order. Terms that overlap are one range, so no part of either is left
+// between two masks.
+function termRanges(input: string, terms: string[]): [number, number][] {
   const merged: [number, number][] = [];
   for (const { start, end } of termSpans(fold(input), terms).sort((a, b) => a.start - b.start)) {
     const last = merged.at(-1);
     if (last && start < last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
   }
-  let out = input;
-  for (const [start, end] of merged.reverse()) out = out.slice(0, start) + MASKED_TERM + out.slice(end);
-  return out;
+  return merged;
+}
+
+// How much of a line is shown on each side of a finding.
+const CONTEXT = 40;
+
+// The lines a private term's finding is on, with every term masked, for a report that mustn't print one: the writer
+// sees which words to change. Terms are found in the whole text, so one that runs past the lines shown is masked
+// whole, never cut in two. A long line is cut around the finding, with "…" where it was cut.
+export function maskedLine(input: string, terms: string[], start: number, end: number): string {
+  const from = input.lastIndexOf("\n", start - 1) + 1;
+  const to = input.indexOf("\n", end) < 0 ? input.length : input.indexOf("\n", end);
+  // The lines, masked, and where the finding sits in them.
+  let out = "";
+  let at = from;
+  let found: [number, number] | undefined;
+  for (const [s, e] of termRanges(input, terms)) {
+    if (e <= from || s >= to) continue;
+    out += input.slice(at, s);
+    if (found === undefined && s <= start && e >= end) found = [out.length, out.length + MASKED_TERM.length];
+    out += MASKED_TERM;
+    at = e;
+  }
+  out += input.slice(at, to);
+  // A finding that isn't a term is shown with its whole line.
+  found ??= [0, out.length];
+  const head = Math.max(0, found[0] - CONTEXT);
+  const tail = Math.min(out.length, found[1] + CONTEXT);
+  return `${head > 0 ? "…" : ""}${out.slice(head, tail)}${tail < out.length ? "…" : ""}`;
 }
 
 // The user's own addresses, whatever a repository allows: a pattern there such as "*@*.co.uk" or "*@gmail.com"
@@ -297,10 +343,11 @@ function isNoreply(email: string): boolean {
 }
 
 // An allowed path that takes in the whole home folder or a whole temp folder, which leaves that check nothing to do:
-// "~" in any spelling, a temp folder's root, or a folder above one, such as "/var".
+// "~" in any spelling, a temp folder's root, or a folder above one, such as "/var", ".." resolved. An entry whose ".."
+// climbs above "~" or the root counts too.
 export function isBlanketPath(path: string): boolean {
-  const allowed = [canonicalPath(path)];
-  return ["~", ...TEMP_FOLDERS].some((root) => isAllowedPath(root, allowed));
+  const { resolved } = canonicalPath(path);
+  return resolved === undefined || ["~", ...TEMP_FOLDERS].some((root) => isInside(root, resolved));
 }
 
 // An allowed email pattern with no fixed domain: "*@*", "someone@*", "*@*.com". The domain must be written out,
@@ -326,7 +373,9 @@ function homePrefixes(identity: Identity): Set<string> {
 }
 
 function pathSpan(category: Category, m: RegExpExecArray | RegExpMatchArray): Span {
-  const text = m[0].replace(TRAILING_PUNCTUATION, "");
+  // A path that ends in a "." or ".." segment keeps it, in either slash: it's part of the path, not the sentence's
+  // punctuation. Only what follows it is trimmed.
+  const text = /^(.*[\\/]\.\.?)[.,:;!?]*$/.exec(m[0])?.[1] ?? m[0].replace(TRAILING_PUNCTUATION, "");
   return { category, start: m.index!, end: m.index! + text.length };
 }
 
@@ -397,15 +446,49 @@ function toFindings(input: string, spans: Span[]): Finding[] {
   });
 }
 
-function canonicalPath(path: string): string {
-  const p = path
-    .replaceAll("\\", "/")
-    .replace(/^(?:\$HOME|\$\{HOME\}|%USERPROFILE%)(?=\/|$)/, "~");
-  return trimSlash(p);
+// A path in one spelling, as it's matched against `allowed_paths`: forward slashes, "~" for the home folder in any
+// spelling, and no "." segment, repeated slash or trailing slash. `written` keeps each ".." where it was written;
+// `resolved` is the path it names, with each ".." taking off the segment before it, and undefined when a ".." climbs
+// above the first segment ("~", or the root).
+interface CanonicalPath {
+  written: string;
+  resolved: string | undefined;
 }
 
-function isAllowedPath(path: string, allowed: string[]): boolean {
-  return allowed.some((a) => path === a || path.startsWith(a + "/"));
+function canonicalPath(path: string): CanonicalPath {
+  const [first = "", ...rest] = path
+    .replaceAll("\\", "/")
+    .replace(/^(?:\$HOME|\$\{HOME\}|%USERPROFILE%)(?=\/|$)/, "~")
+    .split("/");
+  const written: string[] = [];
+  const resolved: string[] = [];
+  let climbed = false;
+  for (const segment of rest) {
+    if (segment === "" || segment === ".") continue;
+    written.push(segment);
+    if (segment !== "..") resolved.push(segment);
+    else if (resolved.length > 0) resolved.pop();
+    else climbed = true;
+  }
+  const join = (segments: string[]) => [first, ...segments].join("/") || "/";
+  return { written: join(written), resolved: climbed ? undefined : join(resolved) };
+}
+
+// A path is allowed by an entry when the path as written and the path it names are both inside that entry, so a ".."
+// never takes a path out of the allowed folder it was written under.
+function isAllowedPath(path: CanonicalPath, allowed: string[]): boolean {
+  const { written, resolved } = path;
+  return resolved !== undefined && allowed.some((a) => isInside(written, a) && isInside(resolved, a));
+}
+
+function isInside(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(folder.endsWith("/") ? folder : folder + "/");
+}
+
+// The allowed folders, resolved. An entry whose ".." climbs above its first segment names no folder, and allows
+// nothing.
+function allowedFolders(entries: string[]): string[] {
+  return entries.flatMap((entry) => canonicalPath(entry).resolved ?? []);
 }
 
 function globPattern(glob: string): RegExp {

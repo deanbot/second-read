@@ -11,6 +11,10 @@ revisions, and a commit is public until the history is rewritten.
 second-read reads what's about to go out and stops it when it finds something private. It doesn't rewrite your text.
 It refuses, names what it found, and leaves the fix to you or your agent.
 
+What it catches is meant to be fixed by whoever wrote it, so a refusal names the fix: the words to change and where
+they are, without printing a private term. A check that couldn't run says so, and never reads as a finding about
+the text.
+
 > **Status:** early. The check, the git and `gh` guards and the Claude Code plugin with its model check run; other
 > agent adapters and the sweep are planned.
 > [PLAN.md](./PLAN.md) is the design.
@@ -83,6 +87,11 @@ allowed_names = ["juniper"]               # your account or machine name, when i
 A term matches in any case, with or without accents, in fullwidth forms, with invisible characters inside it, and
 with its words joined by spaces, hyphens or nothing. It doesn't catch misspellings.
 
+These paths are allowed by default: `~/.config`, `~/.local`, `~/.cache`, `~/.ssh`, `~/.gitconfig`, `~/.npmrc`,
+`~/.bashrc`, `~/.bash_profile`, `~/.zshrc` and `~/.profile`, and everything under each. A path is matched with `.`
+and `..` resolved and repeated slashes collapsed, and it's allowed only when it stays inside the allowed folder it
+starts in: with `<folder>` allowed, `<folder>/a/../b` is allowed, and `<folder>/../x` isn't.
+
 ### `SECOND_READ_CONFIG_DIR`
 
 `SECOND_READ_CONFIG_DIR` names another config folder, for tests, or for an agent session whose own output should
@@ -127,8 +136,9 @@ the same goes for an account name. Paths with your account name in them are stil
 A repository can check in a `.second-read.toml` with the same `allowed_*` keys, but for `allowed_names`: naming
 your machine there would post it. It can't hold `terms`, and it's an error if it names one of your private terms.
 Since anyone who can change the repository can change it, it also can't switch a whole check off: `allowed_paths`
-can't take in all of `~` or a temp folder, and each `allowed_emails` pattern needs a fixed domain (`*@example.com`
-or `*@*.example.com`, not `*@*` or `*@*.com`). Your own file has none of these limits.
+can't take in all of `~` or a temp folder (with `..` resolved, so not a path that climbs back up to `~` either), and
+each `allowed_emails` pattern needs a fixed domain (`*@example.com` or `*@*.example.com`, not `*@*` or `*@*.com`).
+Your own file has none of these limits.
 
 A pattern with a fixed domain can still take in a lot, such as `*@*.co.uk`, or `*@gmail.com` and everyone there. So
 your own addresses, each `user.email` git uses where the check runs, are checked whatever a repository allows,
@@ -155,7 +165,8 @@ second-read hooks install    # in a repository: adds the commit-msg and pre-push
 second-read shim install     # writes a gh shim, and says which folder to put ahead of gh on PATH
 ```
 
-- **`commit-msg`** checks the message git is about to commit.
+- **`commit-msg`** checks the message git is about to commit, in a repository with a remote that leaves the machine
+  (see below).
 - **`pre-push`** checks the message and the added lines of every commit the remote doesn't have yet (for a merge, the
   lines in none of its parents, such as a conflict resolution's), and the name each branch and tag gets on the remote,
   with the same checks as a message: a branch called `fix-billing-page` or `paid-plan` is refused for the money words
@@ -185,6 +196,43 @@ they run only if the repository had them when you installed; install again after
 `core.hooksPath` back. Running the repository's own setup step again, if it sets `core.hooksPath`, turns the guards
 off until you install them again.
 
+### Repositories that never leave the machine
+
+A message is checked when it's made only where it can be published from: a repository with at least one remote
+that leaves the machine. Where every remote is a folder on this machine (a plain path or a `file://` URL), or there's
+no remote at all, nothing written there goes out, so a finding would cost a rewrite and protect nothing.
+
+- **What's skipped:** `commit-msg`, and the plugin's check of `git commit` and `git tag` messages, in a repository
+  whose remotes all stay on the machine and whose `pre-push` is second-read's, since that's what checks the messages
+  later. A repository without it is checked as before. A push to a folder on the machine isn't checked at all
+  (messages, added lines, names, or a change to `.second-read.toml`), since it sends nothing out.
+- **What the plugin still checks now:** a commit or tag message in a call that could change the remotes or point git
+  at another repository before the commit runs, since the plugin reads the remotes first: `git remote`, `config`,
+  `init`, `clone`, `submodule` or `worktree` in the same call, `-c`, `--git-dir` or another option before the
+  command, a `GIT_*` variable, a `cd` or `-C` to a folder the shell fills in, or a wrapper that changes folder
+  (`env -C`, `sudo -D`, `sudo -i`).
+- **What counts as leaving:** every fetch and push URL git would use, with `insteadOf` and `pushInsteadOf` applied.
+  Anything but a plain path or a `file://` URL with no host leaves: `https://`, `ssh://`, `git@example.com:…`, a
+  host alias such as `example:repo.git`, a `transport::` URL, or a network path such as `//server/share`. A URL that
+  can't be read, or a git that can't answer, counts as leaving, so the check runs.
+- **When a message does leave:** `pre-push` checks the message of every commit and tag a push sends to a remote that
+  leaves, and lists every one with a finding in one refusal. Fixing an old commit means rewriting history, so rewrite
+  them all at once: `git rebase -i <oldest listed commit>^`, mark each listed commit `reword`, and push again (add
+  `--rebase-merges` if the range has merges). A tag is fixed with `git tag -f -a`.
+- **The opt-in:** to check every message when it's made, and every push, as before, set this in your own
+  `config.toml` (a repository's `.second-read.toml` can't):
+
+  ```toml
+  check_local_commits = true
+  ```
+
+Two limits:
+
+- A local repository pushed onward is checked only if its own hooks run: a push into a bare repository on the
+  machine sends its commits unchecked, and a push from there goes out under that repository's hooks. Run
+  `second-read hooks install` in the bare repository too, and its `pre-push` checks every message it sends out.
+- A plain path counts as local even when it's on a network mount.
+
 ### A config folder of the guards' own
 
 A session whose commands read a `SECOND_READ_CONFIG_DIR` with no terms runs its `git commit`, `git push` and `gh`
@@ -202,9 +250,9 @@ settings:
 - **What reads it:** only `commit-msg`, `pre-push` and the shim. `second-read check` and the plugin's hooks keep
   reading `SECOND_READ_CONFIG_DIR`, and the plugin its `config_dir` option.
 - **What a guard prints:** while it's set, the guard's report goes into the session, so it never names a private
-  term, as the plugin's deny reasons don't. A term's finding gives its line, column and rule, with `(not shown)` in
-  place of the text, and a term anywhere else, in a branch's name, a file's name, a path or an error, reads
-  `[private term]`. Unset, a guard prints what it found, for you at your terminal.
+  term, as the plugin's deny reasons don't. A term's finding gives its line and rule, and the line itself with each
+  term as `[private term]`, and a term anywhere else, in a branch's name, a file's name, a path or an error, reads
+  `[private term]` too. Unset, a guard prints what it found, for you at your terminal.
 - **The rules:** the same as `SECOND_READ_CONFIG_DIR`'s, since a repository's settings can set it too. The folder
   has to hold a `config.toml`, the path has to be absolute or start with `~`, and it can't be inside a git
   repository, unless it's your account's own default folder. If any is wrong, every guard refuses until it's fixed;
@@ -249,8 +297,8 @@ It checks:
 - **Bash commands that post through `gh`:** the same `gh` commands as the shim, behind `env`, `sudo` and the like,
   and `gh api` calls that send fields (`-f`, `-F`, including `@file`) or an `--input` body, unless they're `GET`. A
   GraphQL query is checked when it's a mutation.
-- **`git commit` and `git tag` messages**, from `-m`, `-F` and `--trailer`. What a push sends is the `pre-push`
-  hook's to check.
+- **`git commit` and `git tag` messages**, from `-m`, `-F` and `--trailer`, except in a repository whose remotes
+  never leave the machine (see the guards). What a push sends is the `pre-push` hook's to check.
 - **GitHub tools from MCP servers:** any tool with `github` in its name, in any case, apart from the ones that only
   read (`get_`, `list_`, `search_`, `_read`). Every string it's given is checked, except `owner` and `repo`. A
   file's contents are checked like the lines a push adds, so `exempt_files` applies to them.
@@ -291,22 +339,33 @@ A reason about the work, such as a bug, a release or a code style you prefer, is
 - **What it sends:** your typed turns, newest first, up to 60,000 characters, and the post's text apart from file
   contents. It runs `claude -p` with no tools, so they go only to the model provider your session already uses, and
   each check counts toward your usage limit or API billing.
-- **When it fails:** a timeout (90 seconds), a crash, or an answer it can't read refuses the post, and the reason
-  says why. So does a conversation it can't read, such as a turn you typed whose text it can't find. A crash within
-  a few seconds, such as an overloaded API, is tried once more first. Once your account reaches its usage limit,
-  every post is refused until the limit resets or you turn the model check off.
+- **What it judges:** only what's posted: a title, a body, a body file's contents, a comment, a message. Never what
+  stays on your machine: a body file's path, `--repo`, a `gh api` endpoint or other flags. The session's own work,
+  its edits, tool calls and their results, isn't sent.
+- **What it refuses:** a finding counts only when the words the model quotes are in the post, and the refusal quotes
+  the post's own line that holds them, so the writer knows what to change. When the model flags a post without
+  quoting it, it's asked once more; if it still quotes nothing from the post, the post goes on.
+- **When it fails:** a timeout (90 seconds, both askings together), a crash, or an answer it can't read refuses the
+  post, and the reason says why, and that there's nothing in the text to change. So does a conversation it can't
+  read, such as a turn you typed whose text it can't find. A crash within a few seconds, such as an overloaded API,
+  is tried once more first. Once your account reaches its usage limit, every post is refused until the limit resets
+  or you turn the model check off.
 - **What it misses:** a reason you gave earlier than the 60,000 characters, or before a compaction or `/clear`. A
-  paraphrase the model doesn't spot. Text you pasted from elsewhere can try to steer it. A message from another
-  session that quotes you: what you typed there is the sending session's to check, with its own guards.
+  paraphrase the model doesn't spot, or flags without quoting words from the post. Text you pasted from elsewhere
+  can try to steer it. A message from another session that quotes you: what you typed there is the sending
+  session's to check, with its own guards.
 
 To turn it off, or pick another model than `haiku`, change second-read's **Model check** or **Model check's model**
 in `/config`, or in `/plugin` under second-read. The word check keeps running either way.
 
 ### What the plugin tells Claude
 
-A deny reason goes into the session, so it never names one of your private terms. A term's finding gives its line,
-column and rule, with `(not shown)` in place of the text, and a term anywhere else in the reason, such as inside a
-path, a file name or the model check's answer, reads `[private term]`. Claude can still find the spot and fix it.
+A deny reason goes into the session, so it never names one of your private terms. A term's finding gives its line
+and rule, and the line itself with each term as `[private term]`, which says nothing of the term's length:
+`"We keep [private term] true."`. A long line is cut around the term, with `…`. No finding on a line a term is on
+gives its column, which would tell the term's length. A term anywhere else in the reason,
+such as inside a path, a file name or the model check's answer, reads `[private term]` too. Claude can still find
+the words and fix them.
 The reason is all that's masked: the post itself is checked as it is, and never changed.
 
 ### A config folder of the plugin's own

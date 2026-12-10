@@ -1,5 +1,6 @@
 // A made-up `claude` for the model check's tests, so no test calls a model. It records each call in calls.jsonl and
-// answers as its mode file says: a comma-separated list, one mode per call, the last repeating.
+// answers as its mode file says: a comma-separated list, one mode per call, the last repeating. The quotes the
+// "private" and "quotes-term" modes give are found in a post only when the post holds them.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,6 +23,15 @@ else if (mode === "quotes-term") verdict({ private: true, findings: [{ where: "t
 else if (mode === "quotes-term-across-lines") verdict({ private: true, findings: [{
   where: "the body of this pull request", post: "before the launch", user: "the Example Private\\nProject launch" }] });
 else if (mode === "flagged") verdict({ private: true, findings: [] });
+// Flags a post only when one of its texts says the user's private reason, as a model would, quoting it from there.
+else if (mode === "reads-post") {
+  const said = JSON.parse(input).post.find((p) => p.text.includes("before my sister visits"));
+  verdict(said ? { private: true, findings: [{ where: said.where, post: "before my sister visits",
+    user: "before my sister visits" }] } : { private: false, findings: [] });
+}
+// Quotes a sentence from the session's earlier work, which isn't in the post.
+else if (mode === "elsewhere") verdict({ private: true, findings: [{ where: "the body of this pull request",
+  post: "Bluefinch's notes, chapter 3", user: "my Bluefinch notes" }] });
 else if (mode === "unshaped") verdict({ private: "no" });
 else if (mode === "malformed") console.log("not json");
 else if (mode === "fail") { console.error("API Error: 529 overloaded"); process.exit(1); }

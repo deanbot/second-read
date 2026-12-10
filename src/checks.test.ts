@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check, checkTerms, type Identity, MASKED_TERM, maskTerms, type Rules } from "./checks.ts";
+import { check, checkTerms, type Identity, MASKED_TERM, maskedLine, maskTerms, type Rules } from "./checks.ts";
 
 const identity: Identity = {
   user: "example",
@@ -54,6 +54,52 @@ test("~ paths outside the allowed ones", () => {
   assert.deepEqual(found("~/src/tools/a and ~/src/other", { allowedPaths: ["~/src/tools/"] }), [
     ["home path", "~/src/other"],
   ]);
+});
+
+test("a path is matched against allowed_paths with . and .. resolved and repeated slashes collapsed", () => {
+  const tool = { allowedPaths: ["~/.tool"] };
+  for (const path of ["~/.tool/../.ssh/id_rsa", "~/.tool/./../x", "$HOME/.tool/../.ssh/id_rsa", "${HOME}/.tool/./../x"]) {
+    assert.deepEqual(found(`at ${path}`, tool), [["home path", path]], path);
+  }
+  for (const path of ["~/.tool/a/../b", "~/.tool//a", "~/.tool/./a", "$HOME/.tool/a/../b", "~/.tool/a/.."]) {
+    assert.deepEqual(found(`at ${path}`, tool), [], path);
+  }
+  // A ".." that climbs above "~" or the root names nothing an entry can allow.
+  for (const path of ["~/../example/x", "~/.tool/../../example/x", "/tmp/fixtures/../../x"]) {
+    const category = path.startsWith("~") ? "home path" : "temp folder";
+    assert.deepEqual(found(`at ${path}`, { allowedPaths: ["~/.tool", "/tmp/fixtures"] }), [[category, path]], path);
+  }
+  // An allowed entry is resolved too; one that climbs above its start allows nothing.
+  assert.deepEqual(found("at ~/.tool/a", { allowedPaths: ["~/.tool/a/b/.."] }), []);
+  assert.deepEqual(found("at ~/../x", { allowedPaths: ["~/.."] }), [["home path", "~/../x"]]);
+  // A path that comes back to "~" is not the bare "~".
+  assert.deepEqual(found("at ~/notes/..", tool), [["home path", "~/notes/.."]]);
+  assert.deepEqual(found("at ~/./ and ~//"), []);
+  // A trailing "." or ".." segment is part of the path; other trailing dots are the sentence's.
+  const parent = found("at /tmp/fixtures/..", { allowedPaths: ["/tmp/fixtures"] });
+  assert.deepEqual(parent, [["temp folder", "/tmp/fixtures/.."]]);
+  assert.deepEqual(found("See ~/notes/x."), [["home path", "~/notes/x"]]);
+  assert.deepEqual(found("See ~/notes/..."), [["home path", "~/notes/.."]]);
+  // Punctuation after a final "." or ".." segment is the sentence's; the segment stays, in either slash.
+  for (const [path, kept] of [
+    ["~/.tool/..?", "~/.tool/.."],
+    ["~/.tool/..!", "~/.tool/.."],
+    ["~/.tool/..:", "~/.tool/.."],
+    ["~/.tool/x/../..?", "~/.tool/x/../.."],
+    ["~/.tool/x/../...", "~/.tool/x/../.."],
+    ["%USERPROFILE%\\.tool\\..", "%USERPROFILE%\\.tool\\.."],
+    ["%USERPROFILE%\\.tool\\..?", "%USERPROFILE%\\.tool\\.."],
+  ]) {
+    assert.deepEqual(found(`at ${path}`, tool), [["home path", kept]], path);
+  }
+  assert.deepEqual(found("at ~/.tool/x/.?", tool), [], "~/.tool/x/.?");
+  assert.deepEqual(found("at /tmp/fixtures/../..?", { allowedPaths: ["/tmp/fixtures"] }), [
+    ["temp folder", "/tmp/fixtures/../.."],
+  ]);
+  // The same in a temp folder.
+  const fixtures = { allowedPaths: ["/tmp/fixtures"] };
+  assert.deepEqual(found("at /tmp/fixtures/../out.log", fixtures), [["temp folder", "/tmp/fixtures/../out.log"]]);
+  assert.deepEqual(found("at /tmp/fixtures/a/../b and /tmp//fixtures/c", fixtures), []);
 });
 
 test("temporary and scratch folders", () => {
@@ -292,6 +338,27 @@ test("maskTerms hides each private term however it's written, and leaves the res
   // Terms that overlap without one holding the other are masked as one.
   assert.equal(maskTerms("in example-private-project.", ["example-private", "private-project"]), `in ${MASKED_TERM}.`);
   assert.equal(maskTerms("Saved to ~/notes", []), "Saved to ~/notes");
+});
+
+test("maskedLine shows a term's line with every term masked, and cuts a long line around it", () => {
+  const terms = ["example-private-project"];
+  const line = (text: string, n = 0) => {
+    const finding = check(text, { identity, rules: { ...noRules, terms } }).filter((f) => f.category === "private term")[n];
+    assert.ok(finding, text);
+    return maskedLine(text, terms, finding.start, finding.end);
+  };
+  assert.equal(line("First.\nWe keep example-private-project true.\nLast."), `We keep ${MASKED_TERM} true.`);
+  // Each term on the line is masked, in any spelling, not only the one found.
+  assert.equal(line("Moves ExamplePrivateProject and ｅｘａｍｐｌｅ-private-project", 1), `Moves ${MASKED_TERM} and ${MASKED_TERM}`);
+  // A term written across lines takes in each line it's on, so no part of it shows.
+  assert.equal(line("See the Example Private\nProject notes.\nNext."), `See the ${MASKED_TERM} notes.`);
+  // Another term that runs past the lines shown is masked whole, from either side.
+  const edges = "Example\nprivate project, then example-private-project and example\nprivate-project.";
+  assert.equal(line(edges, 1), `${MASKED_TERM}, then ${MASKED_TERM} and ${MASKED_TERM}`);
+  // A long line is cut around the term, and no mask says how long the term was.
+  const long = `${"a".repeat(60)} example-private-project ${"b".repeat(60)}`;
+  assert.equal(line(long), `…${"a".repeat(39)} ${MASKED_TERM} ${"b".repeat(39)}…`);
+  assert.equal(maskedLine("x ab y", ["ab"], 2, 4), maskedLine("x a-much-longer-term y", ["a-much-longer-term"], 2, 20));
 });
 
 test("findings report line, column and text from the original input", () => {
