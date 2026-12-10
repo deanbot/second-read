@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
-import { output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
+import { LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
 
 export interface Post {
   where: string;
@@ -109,10 +109,10 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   return posts;
 }
 
-// The posts of a script that sh -c or eval runs. One the shell fills in from its start, as in bash -c "$X", is a
-// script whose commands aren't known, so it's read as one it can't read. Any other is read as a script, where an
-// expansion is unknown text as it would be in the command itself. Either way, a script with a part the shell fills in
-// could run in another folder, so the same-call rule holds for the call.
+// The posts of a script that sh -c or eval runs. A part the outer shell fills in, anywhere in it, as in
+// bash -c "echo $X", becomes script text the inner shell reads, so the script's commands aren't known and it's read as
+// one it can't read. A single-quoted script has no such part: the inner shell's own expansions are read as unknown
+// text, as they would be in the command itself.
 function innerPosts(
   script: string,
   form: string,
@@ -121,8 +121,8 @@ function innerPosts(
   written: Written,
   state: { steered: boolean },
 ): Post[] {
-  if (script.includes(UNKNOWN)) state.steered = true;
-  if (script.trimStart().startsWith(UNKNOWN)) {
+  if (script.includes(UNKNOWN)) {
+    state.steered = true;
     return [{ where: "this command", kind: "commit", text: unknown("the script"), cwd: dir, unreadScript: form }];
   }
   return scriptPosts(script, dir, home, written, state);
@@ -287,6 +287,8 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
     if (split) return unreadCommand(name!, "-S");
     if (shell !== undefined) return ["sh", "-c", shell];
     i = past + (options.positionals ?? 0);
+    // bash's time keyword times a pipeline, which can start with a keyword of its own, as in time { …; } or time ! ….
+    if (name === "time") while (i < words.length && LEADING_KEYWORDS.has(words[i]!)) i++;
     // flock's -c may also follow its lock file.
     if (name === "flock" && (words[i] === "-c" || words[i] === "--command")) return ["sh", "-c", words[i + 1] ?? ""];
     // watch runs its words joined, with sh -c, unless -x runs them as they are.

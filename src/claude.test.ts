@@ -251,7 +251,7 @@ test("bashPosts reads a command whose name the shell fills in as one it can't re
   assert.deepEqual(texts(`"$HOME"/bin/tool --flag`), []);
 });
 
-test("bashPosts reads an sh -c or eval script the shell fills in as one it can't read, and reads others as scripts", () => {
+test("bashPosts reads a script with a part the outer shell fills in as one it can't read, and reads others as scripts", () => {
   for (const command of [
     `bash -c "$X"`,
     `sh -c "\${X}"`,
@@ -259,16 +259,38 @@ test("bashPosts reads an sh -c or eval script the shell fills in as one it can't
     `eval $X`,
     `sudo bash -c "$X"`,
     `env A=1 sh -c "$(cat script.sh)"`,
+    `bash -c "echo $X"`,
+    `bash -c "git commit -m '$MSG'"`,
+    `bash -c "cd /x; $X"`,
+    `eval true "$X"`,
+    `eval "true $X"`,
+    `watch echo "$X"`,
+    `watch -n 5 "echo $X"`,
+    `flock /tmp/example.lock -c "echo $X"`,
+    `script -q -c "echo $X" /dev/null`,
+    `echo x | xargs -I{} sh -c 'echo {}'`,
   ]) {
     const posts = bashPosts(command, repo, home);
     assert.equal(posts.length, 1, command);
     assert.ok(posts[0]!.text.includes(UNKNOWN), command);
     assert.ok(posts[0]!.unreadScript !== undefined, command);
   }
-  // A script with an expansion further in is read as a script: its commands and their text.
-  assert.ok(texts(`bash -c "git commit -m '$MSG'"`)[0]?.[1]?.includes(UNKNOWN));
-  assert.ok(bashPosts(`bash -c "cd /x; $X"`, repo, home)[0]?.unreadName !== undefined);
-  assert.deepEqual(texts(`bash -c "echo $X"`), []);
+  // A single-quoted script has no part the outer shell fills in: it's read for its commands.
+  assert.deepEqual(texts(`bash -c 'echo $X'`), []);
+  assert.ok(texts(`bash -c 'git commit -m "$MSG"'`)[0]?.[1]?.includes(UNKNOWN));
+  assert.deepEqual(texts(`watch 'git commit -m M'`), [["this commit message", "M"]]);
+});
+
+test("bashPosts finds the command bash's time runs in a group or after !", () => {
+  for (const command of [
+    `time { git commit -m M; }`,
+    `time -p { git commit -m M; }`,
+    `time ! git commit -m M`,
+    `time -p ! git commit -m M`,
+    `time -- ! git commit -m M`,
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
 });
 
 test("bashPosts reads script -t, whose value differs between script's versions, as an option it can't read past", () => {

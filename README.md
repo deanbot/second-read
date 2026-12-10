@@ -313,12 +313,13 @@ in the command, or in a file and pass its path, and name each asset.
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
 `setsid`, `ionice`, `flock`, `script`, `chronic` and `watch`, by name or path, with a value joined on, after `=`, or
-as the next word. A command `flock -c`, `script -c` or `watch` runs through `sh -c` is read as that script, and the command
-`xargs` runs is read on past any wrapper in front of it. A
-command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills in, such as
-`$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
-`"$TOOLS"/git`, is read as that command. A `sh -c` or `eval` script the shell fills in from its start, such as
-`bash -c "$X"`, is denied the same way, and any other script is read for the commands in it. Past an
+as the next word. bash's `time` may also time a `{ … }` group or a `!` pipeline. A command `flock -c`, `script -c`
+or `watch` runs through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in
+front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
+in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
+`"$TOOLS"/git`, is read as that command. A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any
+part the outer shell fills in, such as `bash -c "echo $X"`, is denied the same way, since that part becomes script
+text; single-quote the script so the outer shell leaves it alone, or run its commands directly. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
 so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
 write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's

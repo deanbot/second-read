@@ -705,11 +705,12 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
     return !local.get(post.cwd);
   });
   if (posts.length === 0) return undefined;
-  const script =posts.find((p) => p.unreadScript !== undefined)?.unreadScript;
+  const script = posts.find((p) => p.unreadScript !== undefined)?.unreadScript;
   if (script !== undefined) {
     return (
-      `second-read: the script in \`${script}\` is filled in by the shell only when it runs, so it can't tell ` +
-      `which commands run or what they post.\nNothing was posted; write the script out in the command, and try again.\n`
+      `second-read: the script in \`${script}\` has a part the shell fills in only when it runs, which the script ` +
+      `then runs as its own text, so it can't tell which commands run or what they post.\nNothing was posted; ` +
+      `single-quote the script so the outer shell leaves it alone, or run its commands directly, and try again.\n`
     );
   }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
