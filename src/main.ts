@@ -5,11 +5,14 @@ import {
   check,
   checkTerms,
   type Finding,
+  hasTerm,
   type Identity,
   KIND_NAMES,
   KINDS,
   type Kind,
+  maskedLine,
   maskTerms,
+  onTermLine,
   type Rules,
 } from "./checks.ts";
 import {
@@ -43,12 +46,15 @@ import {
   hooksInWorkTree,
   installHooks,
   installManaged,
+  isLocalUrl,
   isManagedDir,
+  prePushIsOurs,
   type Pushed,
   type PushedRef,
   pushRange,
   readPushed,
   refreshManaged,
+  remotesLeave,
   runPrevious,
   uninstallHooks,
   uninstallManaged,
@@ -160,7 +166,7 @@ function loadRules(
   io: Io,
   cwd = io.cwd,
   userFile?: ChosenFile,
-): { identity: Identity; rules: Rules; exemptFiles: string[] } {
+): { identity: Identity; rules: Rules; exemptFiles: string[]; checkLocalCommits: boolean } {
   const identity = io.identity();
   if (userFile !== undefined && !existsSync(userFile.path)) {
     throw new Error(
@@ -171,7 +177,12 @@ function loadRules(
   const user = loadUserConfig(userFile?.path ?? defaultUserFile(io));
   const repoPath = findRepoConfig(cwd);
   const repo = repoPath === undefined ? undefined : loadRepoConfig(repoPath, user.terms);
-  return { identity, rules: mergeRules(user, repo), exemptFiles: repo?.exemptFiles ?? [] };
+  return {
+    identity,
+    rules: mergeRules(user, repo),
+    exemptFiles: repo?.exemptFiles ?? [],
+    checkLocalCommits: user.checkLocalCommits,
+  };
 }
 
 async function runCheck(io: Io, { kind }: { kind?: Kind }): Promise<number> {
@@ -186,29 +197,40 @@ async function runCheck(io: Io, { kind }: { kind?: Kind }): Promise<number> {
 export interface Section {
   where: string;
   findings: Finding[];
+  // The text the findings are in, for a private term's line, masked.
+  text?: string;
 }
 
-// `hideTerms` leaves out the text of a private term's finding, for a report an agent reads: the line and column
-// say where to fix it. `quote` quotes every other finding's text.
+// `hideTerms`, for a report an agent reads, gives the user's private terms: a term's finding then shows its line
+// with each term masked, so the writer can see which words to change without the report printing one. `quote`
+// quotes every other finding's text.
 export function report(
   sections: Section[],
   fix: string,
-  { hideTerms = false, quote = JSON.stringify as (text: string) => string } = {},
+  { hideTerms, quote = JSON.stringify as (text: string) => string }: { hideTerms?: string[]; quote?: (text: string) => string } = {},
 ): string {
   const total = sections.reduce((n, s) => n + s.findings.length, 0);
   const count = total === 1 ? "1 finding" : `${total} findings`;
-  const rows = (findings: Finding[]) =>
+  const rows = ({ findings, text: source }: Section) =>
     findings.map((f) => {
-      const position = `${f.line}:${f.column}`;
+      // On a line a term is on, the column would tell the term's length, so only the line is given; the masked line
+      // shows where on it.
+      const columnShown = !hideTerms || (source !== undefined && !onTermLine(source, hideTerms, f.start, f.end));
+      const position = columnShown ? `${f.line}:${f.column}` : `${f.line}`;
       const category = f.word ? `${f.category} (${f.word})` : f.category;
-      const text = hideTerms && f.category === "private term" ? "(not shown)" : quote(f.text);
+      let text = quote(f.text);
+      if (hideTerms && f.category === "private term") {
+        const line = source === undefined ? undefined : maskedLine(source, hideTerms, f.start, f.end);
+        // The line is shown only once nothing of the term is left in it.
+        text = line === undefined || hasTerm(line, hideTerms) ? "(not shown)" : quote(line);
+      }
       return `  ${position.padEnd(7)} ${category.padEnd(22)} ${text}\n`;
     });
   if (sections.length === 1) {
     const [only] = sections as [Section];
-    return `second-read: ${count} in ${only.where}. Nothing was changed; ${fix}.\n${rows(only.findings).join("")}`;
+    return `second-read: ${count} in ${only.where}. Nothing was changed; ${fix}.\n${rows(only).join("")}`;
   }
-  const body = sections.map((s) => `In ${s.where}:\n${rows(s.findings).join("")}`);
+  const body = sections.map((s) => `In ${s.where}:\n${rows(s).join("")}`);
   return `second-read: ${count}. Nothing was changed; ${fix}.\n${body.join("")}`;
 }
 
@@ -270,17 +292,27 @@ async function checkHook(
   hookPath: string,
   gitArgs: string[],
 ): Promise<number> {
-  const { identity, rules, exemptFiles } = loadRules(io, io.cwd, guard.file);
+  const { identity, rules, exemptFiles, checkLocalCommits } = loadRules(io, io.cwd, guard.file);
   const exempt = exemptMatcher(exemptFiles);
   let input: Buffer | undefined;
   let sections: Section[];
   let changes: AllowlistChange[] = [];
   const found: PushFound = { commits: 0, tags: new Set(), tagNames: new Set(), names: [] };
+  // What never leaves the machine isn't checked, unless the user's own file says to: a message in a repository whose
+  // remotes all stay here is checked by pre-push when it's pushed somewhere that doesn't, and a push to a place on
+  // this machine sends nothing out.
+  if (name === "commit-msg" && !checkLocalCommits && localOnlyRepository(io)) {
+    return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+  }
+  if (name === "pre-push" && !checkLocalCommits && gitArgs[1] !== undefined && isLocalUrl(gitArgs[1], io.platform)) {
+    input = await io.readStdin();
+    return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+  }
   if (name === "commit-msg") {
     const file = gitArgs[0];
     if (file === undefined) throw new Error("commit-msg was given no message file");
     const message = commitMessage(readFileSync(resolve(io.cwd, file), "utf8"), io.cwd, io.env);
-    sections = [{ where: KIND_NAMES.commit, findings: check(message, { identity, rules, kind: "commit" }) }];
+    sections = [{ where: KIND_NAMES.commit, text: message, findings: check(message, { identity, rules, kind: "commit" }) }];
   } else {
     input = await io.readStdin();
     const range = pushRange(input.toString("utf8"), io.cwd, io.env);
@@ -288,7 +320,7 @@ async function checkHook(
     for (const ref of range.refs) {
       const findings = checkName(ref.name, identity, rules);
       if (findings.length === 0) continue;
-      sections.push({ where: `the name of ${ref.kind} ${ref.name}`, findings });
+      sections.push({ where: `the name of ${ref.kind} ${ref.name}`, text: ref.name, findings });
       found.names.push(ref);
     }
     const tagRefs = new Set(range.refs.filter((r) => r.kind === "tag").map((r) => r.name));
@@ -304,13 +336,13 @@ async function checkHook(
       } else if (pushed.kind === "tag") {
         const findings = checkName(pushed.commit, identity, rules);
         if (findings.length > 0) {
-          sections.push({ where: `the name written in tag ${pushed.commit}`, findings });
+          sections.push({ where: `the name written in tag ${pushed.commit}`, text: pushed.commit, findings });
           found.tagNames.add(pushed.commit);
         }
       }
       const findings = checkPushed(pushed, identity, rules, exempt);
       if (findings.length === 0) return;
-      sections.push({ where: pushedWhere(pushed), findings });
+      sections.push({ where: pushedWhere(pushed), text: pushed.text, findings });
       if (pushed.kind === "tag") found.tags.add(pushed.commit);
       else found.commits++;
     });
@@ -323,6 +355,12 @@ async function checkHook(
   if (changes.length > 0) io.err(allowlistReport(changes));
   if (sections.length > 0 || changes.length > 0) return EXIT.findings;
   return runPrevious(resolve(io.cwd, hookPath), gitArgs, io.cwd, io.env, input);
+}
+
+// A repository whose messages are checked when they're pushed rather than when they're made: none of its remotes
+// leaves the machine, and its pre-push hook is second-read's, which checks every message a push sends out.
+function localOnlyRepository(io: Io, cwd = io.cwd): boolean {
+  return !remotesLeave(cwd, io.env, io.platform) && prePushIsOurs(cwd, io.env);
 }
 
 // The guards' own config, when SECOND_READ_GUARD_CONFIG_DIR names a folder, and the terms read from it. The guard
@@ -361,7 +399,7 @@ function guardIo(io: Io, guard: GuardOutput): Io {
 // from being found afterwards.
 function guardReport(sections: Section[], fix: string, guard: GuardOutput): string {
   if (guard.file === undefined) return report(sections, fix);
-  return report(sections, fix, { hideTerms: true, quote: (text) => JSON.stringify(guardMask(guard, text)) });
+  return report(sections, fix, { hideTerms: guard.terms, quote: (text) => JSON.stringify(guardMask(guard, text)) });
 }
 
 // An error can name a path, a branch or a file too, so the terms are read first, before the repository's allowlist
@@ -529,9 +567,10 @@ async function checkShim(
     const sections = [
       ...postNames(post, (pattern) => globNames(pattern, io.cwd)).map(([where, name]) => ({
         where,
+        text: name,
         findings: checkName(name, identity, rules),
       })),
-      ...texts.map(([where, text]) => ({ where, findings: check(text, { identity, rules, kind: post.kind }) })),
+      ...texts.map(([where, text]) => ({ where, text, findings: check(text, { identity, rules, kind: post.kind }) })),
     ].filter((s) => s.findings.length > 0);
     if (sections.length > 0) {
       io.err(guardReport(sections, FIX_TEXT, guard));
@@ -562,7 +601,8 @@ async function checkShim(
 // name, a quoted command or the model check's answer. The config is read only for a call that posts something.
 async function runClaudeHook(io: Io): Promise<number> {
   const failed = (e: unknown) =>
-    `second-read: the check failed, so this call was stopped: ${e instanceof Error ? e.message : String(e)}\n`;
+    `second-read: the check failed, so this call was stopped: ${e instanceof Error ? e.message : String(e)}\n` +
+    `This isn't a finding about the post's text: fix what the error names, or try again in a moment.\n`;
   let reason: string | undefined;
   const userFile = claudeUserFile(io);
   try {
@@ -654,6 +694,17 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   }
   if (posts.length === 0) return undefined;
   if (userFile instanceof Error) throw userFile;
+  // A commit or tag message in a repository that never sends anything off the machine is checked by pre-push when
+  // it's pushed somewhere that does, so the word check and the model check both leave it for then.
+  const local = new Map<string, boolean>();
+  posts = posts.filter((post) => {
+    if (!post.message) return true;
+    if (!local.has(post.cwd)) {
+      local.set(post.cwd, !loadRules(io, post.cwd, userFile).checkLocalCommits && localOnlyRepository(io, post.cwd));
+    }
+    return !local.get(post.cwd);
+  });
+  if (posts.length === 0) return undefined;
   const wrapped = posts.find((p) => p.unreadWrapper !== undefined)?.unreadWrapper;
   if (wrapped !== undefined) {
     const form = `\`${wrapped.wrapper} ${wrapped.option}\``;
@@ -683,17 +734,19 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       const { identity, rules: merged, exemptFiles } = rules.get(post.cwd)!;
       const exempt = post.file !== undefined && exemptMatcher(exemptFiles)(post.file);
       const options = { identity, rules: merged, kind: post.kind };
-      if (post.name) return { where: post.where, findings: checkName(post.text, identity, merged) };
-      return { where: post.where, findings: exempt ? checkTerms(post.text, options) : check(post.text, options) };
+      const { where, text } = post;
+      if (post.name) return { where, text, findings: checkName(text, identity, merged) };
+      return { where, text, findings: exempt ? checkTerms(text, options) : check(text, options) };
     })
     .filter((s) => s.findings.length > 0);
   // Every post has the same user config, whichever repository it goes to. A value is masked before it's quoted:
   // quoting escapes a newline or a backslash, which would keep a term in it from being found afterwards.
   const terms = [...rules.values()][0]?.rules.terms ?? [];
   const quote = (text: string) => JSON.stringify(maskTerms(text, terms));
-  if (sections.length > 0) return report(sections, FIX_TEXT, { hideTerms: true, quote });
-  // A file's contents are code, which the word check covers. Everything else is prose the model reads.
-  const prose = posts.filter((p) => p.file === undefined).map(({ where, text }) => ({ where, text }));
+  if (sections.length > 0) return report(sections, FIX_TEXT, { hideTerms: terms, quote });
+  // A file's contents are code, which the word check covers. Everything else is prose the model reads, with only
+  // what's posted: a body file's path stays on the machine, so the model never sees it.
+  const prose = posts.filter((p) => p.file === undefined).map(({ where, label, text }) => ({ where: label ?? where, text }));
   const { on, model } = modelCheck(io.env);
   if (!on || prose.length === 0 || io.env[JUDGING]) return undefined;
   const { transcript_path: transcriptPath, prompt_id: promptId } = call as Record<string, unknown>;

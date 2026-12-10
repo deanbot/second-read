@@ -29,7 +29,9 @@ const config = join(scratch, "config");
 const gitconfig = join(scratch, "gitconfig");
 mkdirSync(home, { recursive: true });
 mkdirSync(config, { recursive: true });
-writeFileSync(join(config, "config.toml"), `terms = ["${TERM}"]\n`);
+// These tests' remotes are folders here, so the checks run only because this config asks for them; the tests of
+// what a local-only repository skips use a config without it.
+writeFileSync(join(config, "config.toml"), `terms = ["${TERM}"]\ncheck_local_commits = true\n`);
 writeFileSync(gitconfig, "[user]\n\tname = Example\n\temail = example@example.com\n[init]\n\tdefaultBranch = main\n");
 
 // git and second-read both read only the scratch folder: no global git config, no real second-read config.
@@ -376,7 +378,10 @@ test("commit-msg refuses the user's own address, unless their own file names it"
   assert.match(local.stderr, /2 findings in this commit message/);
 
   const own = fresh("config");
-  writeFileSync(join(own, "config.toml"), 'allowed_emails = ["example@example.com", "*@mail-example.co"]\n');
+  writeFileSync(
+    join(own, "config.toml"),
+    'allowed_emails = ["example@example.com", "*@mail-example.co"]\ncheck_local_commits = true\n',
+  );
   const allowed = run("git", ["commit", "-q", "--allow-empty", "-s", "-m", "Sign off (#14)"], dir, "", {
     SECOND_READ_CONFIG_DIR: own,
   });
@@ -476,6 +481,93 @@ test("pre-push checks the messages and added lines of the commits being pushed",
   assert.equal(message.status, 1);
   assert.match(message.stderr, /In the message of commit [0-9a-f]+:\n {2}1:17 +private term/);
   assert.match(message.stderr, /In the lines commit [0-9a-f]+ adds to notes\.txt:/);
+});
+
+// The config these tests' user has by default: terms, and no check_local_commits.
+const plain = fresh("plain-config");
+writeFileSync(join(plain, "config.toml"), `terms = ["${TERM}"]\n`);
+const byDefault = { SECOND_READ_CONFIG_DIR: plain };
+const ZEROS = "0".repeat(40);
+
+// pre-push as git runs it for a push of main to `url`. A real push to a remote that leaves the machine would fail
+// before git runs the hook, since the test has nowhere to send it.
+function prePush(dir: string, remote: string, url: string, env: NodeJS.ProcessEnv = byDefault) {
+  const input = `refs/heads/main ${head(dir)} refs/heads/main ${ZEROS}\n`;
+  return secondRead(dir, ["hook", ".git/hooks/pre-push", remote, url], input, env);
+}
+
+test("a local-only repository's messages pass when they're made, and are all named when they're pushed out", () => {
+  const dir = installed();
+  const backup = bareRemote(dir);
+  const made = (message: string) => run("git", ["commit", "-q", "--allow-empty", "-m", message], dir, "", byDefault);
+  assert.equal(made(`Port the parser from ${TERM}`).status, 0);
+  assert.equal(made("Clean up (#2)").status, 0);
+  assert.equal(made(`Notes on ${TERM}`).status, 0);
+  git(dir, "tag", "-a", "v1", "-m", `Release of ${TERM}`);
+  // A push to a folder on this machine sends nothing out.
+  assert.equal(run("git", ["push", "-q", "origin", "main", "v1"], dir, "", byDefault).status, 0);
+  assert.equal(git(backup, "rev-parse", "main").trim(), head(dir));
+
+  // Every commit with a finding is named in the one refusal, so one rewrite fixes them all.
+  for (const url of ["https://example.com/example.git", "git@example.com:example/example.git", "ssh://example.com/x"]) {
+    const refused = prePush(dir, "public", url);
+    assert.equal(refused.status, 1, url);
+    assert.equal(refused.stderr.match(/In the message of commit [0-9a-f]+:/g)?.length, 2, url);
+  }
+  const tag = secondRead(dir, ["hook", ".git/hooks/pre-push", "public", "https://example.com/example.git"],
+    `refs/tags/v1 ${git(dir, "rev-parse", "v1").trim()} refs/tags/v1 ${ZEROS}\n`, byDefault);
+  assert.equal(tag.status, 1);
+  assert.match(tag.stderr, /In the message of tag v1:/);
+
+  // The user's own file can ask for every message to be checked when it's made, and every push.
+  assert.equal(commit(dir, `More from ${TERM}`).status, 1);
+  git(dir, "commit", "-q", "--allow-empty", "--no-verify", "-m", `More from ${TERM}`);
+  assert.equal(prePush(dir, "origin", backup).status, 0);
+  assert.equal(prePush(dir, "origin", backup, {}).status, 1);
+});
+
+test("a bare repository on the machine takes the hooks, and checks every message it pushes out", () => {
+  const dir = installed();
+  const bare = bareRemote(dir);
+  const installedThere = secondRead(bare, ["hooks", "install"]);
+  assert.equal(installedThere.status, 0, installedThere.stderr);
+  assert.match(readFileSync(join(bare, "hooks", "pre-push"), "utf8"), /Added by second-read/);
+  const made = (message: string) => run("git", ["commit", "-q", "--allow-empty", "-m", message], dir, "", byDefault);
+  assert.equal(made(`Port the parser from ${TERM}`).status, 0);
+  assert.equal(made("Clean up (#2)").status, 0);
+  assert.equal(made(`Notes on ${TERM}`).status, 0);
+  assert.equal(run("git", ["push", "-q", "origin", "main"], dir, "", byDefault).status, 0);
+
+  for (const url of ["https://example.com/example.git", "git@example.com:example/example.git"]) {
+    const input = `refs/heads/main ${head(dir)} refs/heads/main ${ZEROS}\n`;
+    const refused = secondRead(bare, ["hook", "hooks/pre-push", "public", url], input, byDefault);
+    assert.equal(refused.status, 1, url);
+    assert.equal(refused.stderr.match(/In the message of commit [0-9a-f]+:/g)?.length, 2, url);
+  }
+});
+
+test("a repository with a remote that leaves the machine is checked when a message is made, and when it's pushed", () => {
+  const dir = installed();
+  bareRemote(dir);
+  git(dir, "remote", "add", "public", "https://example.com/example.git");
+  const refused = run("git", ["commit", "-q", "--allow-empty", "-m", `Port ${TERM}`], dir, "", byDefault);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /1 finding in this commit message/);
+  git(dir, "commit", "-q", "--allow-empty", "--no-verify", "-m", `Port ${TERM}`);
+  assert.equal(prePush(dir, "public", "https://example.com/example.git").status, 1);
+
+  // A local fetch URL with a push URL that leaves counts as leaving, and so does a local path that insteadOf
+  // rewrites to one.
+  for (const setup of [
+    ["remote", "remove", "public"],
+    ["remote", "set-url", "--add", "--push", "origin", "git@example.com:example/example.git"],
+  ]) git(dir, ...setup);
+  assert.equal(run("git", ["commit", "-q", "--allow-empty", "-m", `Port ${TERM}`], dir, "", byDefault).status, 1);
+  const other = installed();
+  git(other, "remote", "add", "origin", join(scratch, "elsewhere.git"));
+  assert.equal(run("git", ["commit", "-q", "--allow-empty", "-m", `Port ${TERM}`], other, "", byDefault).status, 0);
+  git(other, "config", "url.https://example.com/.insteadOf", join(scratch, "elsewhere"));
+  assert.equal(run("git", ["commit", "-q", "--allow-empty", "-m", `Port ${TERM}`], other, "", byDefault).status, 1);
 });
 
 test("pre-push reads an added line that starts with ++ as an added line, not a header", () => {
@@ -1289,7 +1381,8 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   const dir = installed();
   const refused = run("git", ["commit", "-q", "--allow-empty", "-m", `Port the parser from ${TERM}`], dir, "", session);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /1:22 +private term +\(not shown\)/);
+  // The line to change, with the term masked.
+  assert.match(refused.stderr, /\n {2}1 +private term +"Port the parser from \[private term\]"/);
   noTerm(refused.stderr, "commit-msg");
   // The check itself still reads SECOND_READ_CONFIG_DIR.
   assert.equal(secondRead(dir, ["check"], `Port the parser from ${TERM}`, session).status, 0);
@@ -1302,7 +1395,7 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   git(dir, "commit", "-q", "--no-verify", "-m", "Notes (#46)");
   const pushed = run("git", ["push", "-q", "origin", `HEAD:refs/heads/${TERM}-notes`], dir, "", session);
   assert.equal(pushed.status, 1);
-  assert.match(pushed.stderr, /1:10 +private term +\(not shown\)/);
+  assert.match(pushed.stderr, /\n {2}1 +private term +"notes on \[private term\]"/);
   assert.match(pushed.stderr, /In the name of branch \[private term\]-notes:/);
   noTerm(pushed.stderr, "pre-push");
 
@@ -1314,7 +1407,7 @@ test("with SECOND_READ_GUARD_CONFIG_DIR set, the guards check its terms and no r
   ]) {
     const result = gh(args, "", session);
     assert.equal(result.status, 1, args.join(" "));
-    assert.match(result.stderr, /private term +\(not shown\)/, args.join(" "));
+    assert.match(result.stderr, /private term +"[^"\n]*\[private term\][^"\n]*"/, args.join(" "));
     noTerm(result.stderr, args.join(" "));
   }
   assert.ok(!called());

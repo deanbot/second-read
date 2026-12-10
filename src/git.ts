@@ -46,6 +46,53 @@ export function git(args: string[], cwd: string, env: NodeJS.ProcessEnv): string
   return result.stdout;
 }
 
+// Whether a remote URL names a place on this machine: a file:// URL with no host, or a plain path, as git reads
+// one (no scheme, no "::" transport, and no colon before the first slash, which would make it host:path). A drive
+// letter is a path only on Windows. Anything else, a UNC path included, counts as leaving the machine, so a URL read
+// wrongly means a check runs, never that it's skipped.
+export function isLocalUrl(url: string, platform: NodeJS.Platform): boolean {
+  const separator = platform === "win32" ? /[\\/]/ : /\//;
+  if (url.trim() === "" || url.includes("::") || /^[\\/]{2}/.test(url)) return false;
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(url);
+  if (scheme) {
+    if (scheme[1]!.toLowerCase() !== "file") return false;
+    const rest = url.slice(scheme[0].length).replace(/^localhost(?=\/)/i, "");
+    return rest.startsWith("/") && !/^\/[\\/]/.test(rest);
+  }
+  if (platform === "win32" && /^[A-Za-z]:[\\/]/.test(url)) return true;
+  const colon = url.indexOf(":");
+  if (colon < 0) return true;
+  const slash = url.search(separator);
+  return slash >= 0 && slash < colon;
+}
+
+// Whether any remote of the repository at `cwd` leaves the machine, by each fetch and push URL git would use, with
+// insteadOf and pushInsteadOf applied. A repository with no remotes doesn't. Anything git can't answer counts as
+// leaving.
+export function remotesLeave(cwd: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  try {
+    for (const name of git(["remote"], cwd, env).split("\n").filter(Boolean)) {
+      for (const push of [[], ["--push"]]) {
+        const urls = git(["remote", "get-url", ...push, "--all", name], cwd, env).split("\n").filter(Boolean);
+        if (urls.length === 0 || urls.some((url) => !isLocalUrl(url, platform))) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// Whether the pre-push hook git runs in the repository at `cwd` is second-read's, in the repository's own hooks
+// folder or the one `hooks install` manages. Anything git can't answer counts as no.
+export function prePushIsOurs(cwd: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    return isOurs(join(hooksDir(cwd, env), "pre-push"), HOOK_MARKER);
+  } catch {
+    return false;
+  }
+}
+
 // Where git looks for hooks, core.hooksPath included.
 export function hooksDir(cwd: string, env: NodeJS.ProcessEnv): string {
   return resolve(cwd, git(["rev-parse", "--git-path", "hooks"], cwd, env).trim());
