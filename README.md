@@ -313,7 +313,8 @@ in the command, or in a file and pass its path, and name each asset.
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
 `setsid`, `ionice`, `flock`, `script`, `chronic` and `watch`, by name or path, with a value joined on, after `=`, or
-as the next word. A command `flock -c`, `script -c` or `watch` runs through `sh -c` is read as that script. A
+as the next word. A command `flock -c`, `script -c` or `watch` runs through `sh -c` is read as that script, and the command
+`xargs` runs is read on past any wrapper in front of it. A
 command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills in, such as
 `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
 `"$TOOLS"/git`, is read as that command. A `sh -c` or `eval` script the shell fills in from its start, such as

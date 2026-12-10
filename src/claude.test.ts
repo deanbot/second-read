@@ -321,6 +321,19 @@ test("bashPosts reads text xargs adds as text the shell fills in", () => {
   assert.deepEqual(texts(`gh pr list -q '.[].number' | xargs -n1 gh pr view`), []);
 });
 
+test("bashPosts reads the command behind xargs past a wrapper, as it reads one behind any wrapper", () => {
+  // xargs adds its input after the message, as another word, which git reads as a path.
+  for (const command of [`xargs sudo git commit -m M`, `xargs env git commit -m M`, `xargs -0 nice git commit -m M`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  for (const command of [`xargs sudo -h x git commit -m M`, `xargs env -S 'git commit -m M'`]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.unreadWrapper !== undefined, command);
+  }
+  assert.ok(texts(`xargs -I{} sudo git commit -m "{}"`)[0]?.[1]?.includes(UNKNOWN));
+});
+
 test("bashPosts reads the comments close and reopen leave, and a merge commit's message", () => {
   assert.deepEqual(texts(`gh issue close 3 --comment "Done" && gh pr merge 5 --squash -t "Subject" -b "Body"`), [
     ["the body of this comment", "Done"],

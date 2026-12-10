@@ -292,11 +292,12 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
     // watch runs its words joined, with sh -c, unless -x runs them as they are.
     if (name === "watch" && !exec) return i < words.length ? ["sh", "-c", words.slice(i).join(" ")] : [];
     if (name === "xargs") {
-      // xargs adds arguments from its input, so the command's text is filled in only when it runs.
+      // xargs adds arguments from its input, so the command's text is filled in only when it runs. The command it
+      // runs is read on, as a wrapper's would be.
       const added = unknown("the arguments xargs adds");
       const rest = words.slice(i);
-      if (replace === undefined) return [...rest, added];
-      return rest.map((w) => (w.includes(replace!) ? w.split(replace!).join(added) : w));
+      words = replace === undefined ? [...rest, added] : rest.map((w) => w.split(replace!).join(added));
+      i = 0;
     }
   }
 }
