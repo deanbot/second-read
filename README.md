@@ -262,8 +262,13 @@ only when the command runs, such as `--body "$BODY"` or what `xargs` adds, can't
 denied. So is a release asset given as a glob, such as `dist/*.tgz`, whose files may not be there yet. Put the text
 in the command, or in a file and pass its path, and name each asset.
 
-A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`,
-`exec`, `command` and `nohup`, by name or path, with a value joined on, after `=`, or as the next word. Past an
+A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
+(bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
+`setsid`, `ionice`, `flock`, `script`, `chronic` and `watch`, by name or path, with a value joined on, after `=`, or
+as the next word. A command `flock -c`, `script -c` or `watch` runs through `sh -c` is read as that script. A
+command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills in, such as
+`$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
+`"$TOOLS"/git`, is read as that command. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
 so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
 write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's

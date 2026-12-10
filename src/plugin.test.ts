@@ -128,6 +128,22 @@ test("the hook finds the git commit behind a wrapper and checks its message, how
   assert.doesNotMatch(masked, new RegExp(TERM));
 });
 
+test("the hook finds the git commit behind more wrappers, and names a command the shell fills in", () => {
+  for (const command of [
+    `timeout 30 git commit -m "${LEAKY}"`,
+    `flock /tmp/example.lock -c 'git commit -m "${LEAKY}"'`,
+    // watch joins its words and runs them with sh -c, so the message is quoted inside them.
+    `watch -n 5 'git commit -m "${LEAKY}"'`,
+    `time -p git commit -m "${LEAKY}" | cat`,
+    `GIT commit -m "${LEAKY}"`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
+  }
+  const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
+  assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);
+  assert.match(named, /Nothing was posted; write the command's name out, and try again\./);
+});
+
 test("the hook checks posts inside substitutions, and files the command writes first", () => {
   assert.match(hook(bash(`PR_URL=$(gh pr create -t "Move the cache" -b "${LEAKY}")`)).reason, /body of this pull request/);
   assert.match(hook(bash(`echo \`git commit -m "${LEAKY}"\``)).reason, /this commit message/);
