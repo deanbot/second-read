@@ -21,6 +21,8 @@ export interface Post {
   unreadWrapper?: { wrapper: string; option: string };
   // For a command whose name the shell fills in, that word as written.
   unreadName?: string;
+  // For a script sh -c or eval runs that the shell fills in, the command as written.
+  unreadScript?: string;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -45,10 +47,10 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       if (target === undefined) dir = home;
       else if (target !== "-" && !target.includes(UNKNOWN)) dir = resolve(dir, target.replace(/^~(?=\/|$)/, home));
     } else if (/^(ba|z|da|k)?sh$/.test(name) && args[0] === "-c" && args[1] !== undefined) {
-      if (!args[1].includes(UNKNOWN)) posts.push(...scriptPosts(args[1], dir, home, written));
+      posts.push(...innerPosts(args[1], `${words[0]} -c ${shown(args[1])}`, dir, home, written));
     } else if (name === "eval") {
       const script = args.join(" ");
-      if (!script.includes(UNKNOWN)) posts.push(...scriptPosts(script, dir, home, written));
+      posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written));
     } else if (words[0] === UNREAD_POSTER) {
       const [, wrapper, option] = words as [string, string, string];
       posts.push({
@@ -84,6 +86,16 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     }
   }
   return posts;
+}
+
+// The posts of a script that sh -c or eval runs. One the shell fills in from its start, as in bash -c "$X", is a
+// script whose commands aren't known, so it's read as one it can't read. Any other is read as a script, where an
+// expansion is unknown text as it would be in the command itself.
+function innerPosts(script: string, form: string, dir: string, home: string, written: Written): Post[] {
+  if (script.trimStart().startsWith(UNKNOWN)) {
+    return [{ where: "this command", kind: "commit", text: unknown("the script"), cwd: dir, unreadScript: form }];
+  }
+  return scriptPosts(script, dir, home, written);
 }
 
 // The options a command that runs another one takes, from its own documentation. Short options are letters:

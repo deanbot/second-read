@@ -268,7 +268,8 @@ A wrapper's options are read as its own documentation gives them: `env` (GNU and
 as the next word. A command `flock -c`, `script -c` or `watch` runs through `sh -c` is read as that script. A
 command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills in, such as
 `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
-`"$TOOLS"/git`, is read as that command. Past an
+`"$TOOLS"/git`, is read as that command. A `sh -c` or `eval` script the shell fills in from its start, such as
+`bash -c "$X"`, is denied the same way, and any other script is read for the commands in it. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
 so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
 write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's

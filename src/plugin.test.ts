@@ -142,6 +142,10 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
   assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);
   assert.match(named, /Nothing was posted; write the command's name out, and try again\./);
+  const script = hook(bash(`bash -c "$X"`)).reason;
+  assert.match(script, /the script in `bash -c \$X` is filled in by the shell only when it runs/);
+  assert.match(script, /Nothing was posted; write the script out in the command, and try again\./);
+  assert.match(hook(bash(`eval "$X"`)).reason, /the script in `eval \$X`/);
 });
 
 test("the hook checks posts inside substitutions, and files the command writes first", () => {

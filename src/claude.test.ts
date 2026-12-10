@@ -251,6 +251,26 @@ test("bashPosts reads a command whose name the shell fills in as one it can't re
   assert.deepEqual(texts(`"$HOME"/bin/tool --flag`), []);
 });
 
+test("bashPosts reads an sh -c or eval script the shell fills in as one it can't read, and reads others as scripts", () => {
+  for (const command of [
+    `bash -c "$X"`,
+    `sh -c "\${X}"`,
+    `eval "$X"`,
+    `eval $X`,
+    `sudo bash -c "$X"`,
+    `env A=1 sh -c "$(cat script.sh)"`,
+  ]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.text.includes(UNKNOWN), command);
+    assert.ok(posts[0]!.unreadScript !== undefined, command);
+  }
+  // A script with an expansion further in is read as a script: its commands and their text.
+  assert.ok(texts(`bash -c "git commit -m '$MSG'"`)[0]?.[1]?.includes(UNKNOWN));
+  assert.ok(bashPosts(`bash -c "cd /x; $X"`, repo, home)[0]?.unreadName !== undefined);
+  assert.deepEqual(texts(`bash -c "echo $X"`), []);
+});
+
 test("bashPosts reads script -t, whose value differs between script's versions, as an option it can't read past", () => {
   const posts = texts(`script -t timing.log git commit -m M`);
   assert.equal(posts.length, 1);

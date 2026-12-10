@@ -654,6 +654,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   }
   if (posts.length === 0) return undefined;
   if (userFile instanceof Error) throw userFile;
+  const script = posts.find((p) => p.unreadScript !== undefined)?.unreadScript;
+  if (script !== undefined) {
+    return (
+      `second-read: the script in \`${script}\` is filled in by the shell only when it runs, so it can't tell ` +
+      `which commands run or what they post.\nNothing was posted; write the script out in the command, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (
