@@ -44,6 +44,8 @@ export interface Post {
   unreadInput?: string;
   // For a shell whose script the parser can't find, the shell and the word it can't read past, as written.
   unreadShell?: string;
+  // For a command the parser doesn't read, whose words name git, gh or a shell, the command as written.
+  unreadRunner?: string;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -69,6 +71,8 @@ interface Written {
   texts: Map<string, string>;
   // Whether the folder a relative path is in isn't known, so neither is the file's text.
   unsure?: boolean;
+  // Whether the script runs later, as a trap's does, when a file may hold another text.
+  later?: boolean;
 }
 
 // An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
@@ -93,10 +97,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     return folders.get(from)!;
   };
   let bodies = false;
-  for (const command of parseShell(script)) {
+  const commands = parseShell(script);
+  for (let n = 0; n < commands.length; n++) {
+    const command = commands[n]!;
     const { block } = command;
     const { dir, sure } = folderOf(block);
-    const files: Written = { texts: written.texts, unsure: !sure };
+    const files: Written = { ...written, unsure: !sure };
     // A function's body runs in the folder its call is made from.
     if (around(block, (b) => b.body)) bodies = true;
     const moves = (folder?: string, absolute = false) => {
@@ -151,6 +157,20 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, files, state));
+    } else if (name === "trap") {
+      posts.push(...trapPosts(args, dir, home, files, state));
+    } else if (name === "emulate") {
+      // zsh's emulate runs the string its -c gives.
+      const runs = args.find((a) => /^[-+]\w*c/.test(a) || a.includes(UNKNOWN));
+      if (runs !== undefined) posts.push(unreadShell(words[0]!, args.join(" "), dir));
+    } else if (name === "find") {
+      const found = findCommands(args);
+      commands.splice(n + 1, 0, ...found.map(({ at, words, moved }) => {
+        if (moved) state.steered = true;
+        const inner: Block = { parent: block, scoped: true, isolated: true };
+        if (moved) folders.set(inner, { dir, sure: false });
+        return { ...command, words, patterns: argPatterns.slice(at), block: inner, writes: [] };
+      }));
     } else if (words[0] === UNREAD_POSTER) {
       const [, wrapper, option] = words as [string, string, string];
       posts.push({
@@ -169,6 +189,10 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (name === "git") {
       const word = gitPattern(args, argPatterns);
       posts.push(...(word === undefined ? gitPosts(args, stdin, dir, files, state) : [unreadWord(word, dir)]));
+    } else if (runsUnread(words)) {
+      const form = shown(words[0]!);
+      const text = unknown(`what ${form} runs`);
+      posts.push({ where: "this command", kind: "commit", text, cwd: dir, unreadRunner: form });
     }
     const printed = output({ ...command, words });
     const writes = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
@@ -185,6 +209,73 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     }
   }
   return posts;
+}
+
+// Commands that don't run their arguments, so a name among them is only text. Code given to an interpreter such as
+// node -e isn't read.
+const NON_RUNNERS = new Set([
+  "echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "bat", "head", "tail", "less", "more", "wc",
+  "sort", "uniq", "cut", "tr", "tee", "diff", "cmp", "comm", "paste", "column", "nl", "fold", "fmt", "jq", "yq", "sed",
+  "awk", "gawk",
+  "man", "which", "type", "whence", "where", "whereis", "apropos", "help",
+  "ls", "tree", "stat", "file", "du", "basename", "dirname", "realpath", "readlink", "mkdir", "touch", "cp", "mv", "rm",
+  "rmdir", "ln", "chmod", "chown", "tar", "zip", "unzip",
+  "pwd", "test", "[", "[[", "true", "false", ":", "export", "declare", "typeset", "local", "readonly", "unset", "set",
+  "shift", "read", "return", "exit", "break", "continue", "wait", "kill", "unalias", "for", "select",
+  "pkill", "pgrep", "ps", "sleep", "date", "id", "whoami", "uname", "curl", "wget", "open", "code", "brew", "apt",
+  "apt-get", "port", "node", "python", "python3", "perl", "ruby", "tsc",
+]);
+
+// The names that mark a word as a command the parser would read. Rarer shells' names, such as rc, are ordinary words.
+const RUN_NAMES = new Set(["git", "gh", "sh", "bash", "zsh", "dash", "ksh", "fish"]);
+
+// Whether a word is a command's name alone or its full path. A relative path, as in src/gh, is a file's.
+function namesCommand(word: string): boolean {
+  return !word.includes("/") || isAbsolute(word);
+}
+
+// Whether a command the parser doesn't read may run git, gh or a shell: one of its words is one's name, or a script
+// with a command of that name, alone or as an option's value. An alias's value is one too.
+function runsUnread(words: string[]): boolean {
+  const [command, ...args] = words;
+  if (command === undefined) return false;
+  const name = commandName(command);
+  if (namesCommand(command) && NON_RUNNERS.has(name)) return false;
+  if (name === "fd" && !args.some((a) => /^(-[a-zA-Z]*[xX]|--exec)/.test(a))) return false;
+  const named = (word = "") => namesCommand(word) && RUN_NAMES.has(commandName(word));
+  const runs = (script: string) => parseShell(script).some((c) => named(unwrap(c.words)[0]));
+  return args.some((arg) => {
+    if (named(arg)) return true;
+    const value = /^(?:--?[\w-]+|[^\s=]+)=(.*)$/s.exec(arg)?.[1];
+    if (name === "alias" && value !== undefined) return runs(value);
+    if (!/\s/.test(arg)) return false;
+    return runs(arg) || (value !== undefined && runs(value)) || (/^-\w/.test(arg) && runs(arg.slice(2)));
+  });
+}
+
+// The commands find runs, with -exec and its like: the words up to a ; or to a + after {}. The file found is text
+// filled in when it runs. `at` is where each starts among find's arguments, and `moved` whether it runs in the folder
+// of the file found.
+function findCommands(args: string[]): { at: number; words: string[]; moved: boolean }[] {
+  const found: { at: number; words: string[]; moved: boolean }[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const action = /^-(?:exec|ok)(dir)?$/.exec(args[i]!);
+    if (!action) continue;
+    const at = ++i;
+    while (i < args.length && args[i] !== ";" && !(args[i] === "+" && args[i - 1] === "{}")) i++;
+    const words = args.slice(at, i).map((w) => w.split("{}").join(unknown("the file find gives")));
+    found.push({ at, words, moved: action[1] !== undefined });
+  }
+  return found;
+}
+
+// The posts of the script a trap runs, at exit or on a signal, whichever folder the shell is in by then. An option or a
+// lone signal in its place reads as a script with no post.
+function trapPosts(args: string[], dir: string, home: string, files: Written, state: { steered: boolean }): Post[] {
+  const script = args[0] === "--" ? args[1] : args[0];
+  if (script === undefined) return [];
+  state.steered = true;
+  return innerPosts(script, `trap ${shown(script)}`, dir, home, { ...files, unsure: true, later: true }, state);
 }
 
 // How a shell reads the options before its script, from its own documentation. -c and -s are read for every shell.
@@ -650,6 +741,10 @@ const WRAPPERS: Record<string, Options> = {
     positionals: 1,
   },
   stdbuf: { flags: "", valued: "ioe", long: ["help", "version"], longValued: ["input", "output", "error"] },
+  // zsh's precommand modifiers.
+  noglob: { flags: "", valued: "", long: [], longValued: [] },
+  nocorrect: { flags: "", valued: "", long: [], longValued: [] },
+  "-": { flags: "", valued: "", long: [], longValued: [] },
   caffeinate: { flags: "dimsu", valued: "tw", long: [], longValued: [] },
   doas: { flags: "nsL", valued: "uCa", long: [], longValued: [] },
   setsid: { flags: "cfwhV", valued: "", long: ["ctty", "fork", "wait", "help", "version"], longValued: [] },
@@ -686,8 +781,15 @@ function unwrap(
     if (words[i] !== undefined && (hiddenName(words[i]!) || patterns[i])) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
-    // busybox and toybox run the command their first word names.
-    if (name !== undefined && MULTI_CALL.has(name) && patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
+    // busybox and toybox run the command their first word names. A shell's is read with the shells.
+    if (name !== undefined && MULTI_CALL.has(name)) {
+      if (patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
+      const applet = words[i + 1];
+      if (applet !== undefined && shellOf(name, [applet]) === undefined) {
+        i++;
+        continue;
+      }
+    }
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
     if (options === undefined) {
       out.patterns = patterns.slice(i);
@@ -851,6 +953,7 @@ function longName(given: string, options: Options): string | undefined {
 function reader(stdin: Stdin | undefined, dir: string, written: Written): (file: string) => string {
   const load = (file: string) => {
     if (file.includes(UNKNOWN)) return file;
+    if (written.later) return unknown(file);
     if (written.unsure && !isAbsolute(file)) return unknown(file);
     const path = resolve(dir, file);
     return written.texts.get(path) ?? readFileSync(path, "utf8");

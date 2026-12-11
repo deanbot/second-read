@@ -371,10 +371,13 @@ in the command, or in a file and pass its path, and name each asset.
 
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
-`setsid`, `ionice`, `flock`, `script`, `chronic` and `watch`, by name or path, with a value joined on, after `=`, or
-as the next word. bash's `time` may also time a `{ … }` group or a `!` pipeline. A command `flock -c`, `script -c`
-or `watch` runs through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in
-front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
+`setsid`, `ionice`, `flock`, `script`, `chronic`, `watch` and zsh's `noglob`, `nocorrect` and `-`, by name or path,
+with a value joined on, after `=`, or as the next word. `busybox` and `toybox` are read past to the applet they name.
+bash's `time` may also time a `{ … }` group or a `!` pipeline. A command `flock -c`, `script -c` or `watch` runs
+through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in front of it. Each
+command `find` runs with `-exec`, `-execdir`, `-ok` or `-okdir` is read, with `{}` as text filled in when it runs, and
+so is the script `trap` is given, whose files can't be read beforehand, since it runs later.
+A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
 `"$TOOLS"/git`, is read as that command. A command's name with an unquoted glob or brace expansion anywhere in it
 (`/bin/gi?`, `gi[t]`, `{git,x}`) is denied the same way, since the shell fills it in from the files it finds; so is
@@ -422,6 +425,16 @@ command from a string, where the command starts isn't known, so the call is deni
 follows. The reason names the wrapper and option, and what to write instead: the command without the wrapper, a `cd`
 first in place of an option that changes folder, the option's value as `--name=value`, or for `env -S`, the command
 written out in full.
+
+A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
+`gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, or is a script that runs one, since it may run that word: run the
+command by itself instead. An `alias` for one of them is denied too. A relative path, as in `eslint src/git`, isn't such
+a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and `brew`, are left alone. Others
+that mention a shell, such as `docker exec app bash`, are denied. zsh's `emulate … -c` is denied as a script it can't
+find.
+
+What a program does by itself isn't read: code given to an interpreter (`node -e`, `python -c`, `perl -e`), `awk`'s
+`system()` and sed's `e`, and what a script file, `make` or `npm run` runs.
 
 ### The model check
 

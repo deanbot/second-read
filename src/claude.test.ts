@@ -1126,3 +1126,200 @@ test("a GitHub tool's post goes to the owner and repo it's given, for the tools 
     assert.equal(to(tool, { ...at, title: "T" }), undefined, tool);
   }
 });
+
+const EVERYDAY = String.raw`
+npm test
+npm ci
+npm run build -- --watch
+npx tsc --noEmit
+node dist/cli.js check --kind pr
+node --test src/a.test.ts
+tsc -p .
+make build
+pnpm install
+yarn lint
+python3 -m pytest -q
+pip install -r requirements.txt
+cargo test
+go test ./...
+docker compose up -d
+docker ps
+bash scripts/build.sh
+sh -c 'ls -la'
+eslint src/git.ts
+prettier --check src/gh
+ls -la src
+rg -n "git commit" src
+grep -rn "gh pr create" docs
+cat README.md
+head -n 20 CHANGELOG.md
+tail -f app.log
+wc -l src/shell.ts
+sed -n 1,20p README.md
+awk '{print $1}' data.txt
+jq -r .version package.json
+sort names.txt
+diff a.txt b.txt
+find . -name "*.ts" -not -path "./node_modules/*"
+find . -name "*.tmp" -exec rm {} +
+fd git src
+xargs rm -f
+xargs -n1 basename
+xargs grep -l git
+mkdir -p build/out
+cp a.txt b.txt
+rm -rf dist
+chmod +x run.sh
+touch notes.txt
+tar czf out.tgz dist
+curl -s https://example.com/health
+ssh example-host uptime
+which git gh
+command -v gh
+type git
+man git
+brew install gh
+echo "run git status"
+printf "%s\n" git
+test -f package.json
+[ -d .git ]
+[[ -n "$CI" ]]
+export NODE_ENV=test
+sleep 1
+kill 1234
+pgrep -f git
+date +%s
+trap 'rm -f "$tmp"' EXIT
+trap - EXIT
+echo $(( $(date +%s) - start ))
+git status
+git status --short
+git diff --stat
+git log --oneline -5
+git add src/a.ts
+git fetch origin
+git switch -c 12-example
+git push origin 12-example
+git branch --show-current
+git rev-parse HEAD
+git show HEAD:README.md
+git stash list
+gh pr view 12 --json title,body
+gh pr list --state open
+gh pr checks 12
+gh pr diff 12
+gh run list --limit 5
+gh run view 123 --log-failed
+gh issue view 12
+gh issue list
+gh repo view
+gh auth status
+gh api repos/example-org/example/pulls/12
+gh api 'repos/example-org/example/pulls?state=open'
+`.trim().split("\n").concat('echo "${BRANCH:-$(git branch --show-current)}"');
+
+test("everyday commands pass, alone and in a loop, a function, a case item and a pipe", () => {
+  for (const command of EVERYDAY) {
+    for (const form of [
+      command,
+      `for f in a b; do ${command}; done`,
+      `f() { ${command}; }; f`,
+      `case "$1" in a) ${command};; esac`,
+      `echo x | ${command}`,
+      `${command} | head -5`,
+    ]) {
+      assert.deepEqual(bashPosts(form, repo, home), [], form);
+    }
+  }
+});
+
+const unreadRunner = (command: string) => bashPosts(command, repo, home)[0]?.unreadRunner;
+
+test("a command the parser doesn't read is refused when its words name git, gh or a shell", () => {
+  for (const [command, name] of [
+    ["parallel git commit -m {} ::: a", "parallel"],
+    ["su -c 'git commit -m M'", "su"],
+    ["su -c'git commit -m M'", "su"],
+    ["su --command='git commit -m M' someone", "su"],
+    ["runuser -u someone -- gh pr create", "runuser"],
+    ["nsenter -t 1 /usr/bin/git commit", "nsenter"],
+    ["ssh example-host 'cd x && git commit -m M'", "ssh"],
+    ["ssh example-host 'sudo git commit -m M'", "ssh"],
+    ["ssh example-host 'echo $(git commit -m M)'", "ssh"],
+    ["fd -x git commit -m M", "fd"],
+    ["fd -Hx git commit -m M", "fd"],
+    ["fd --exec-batch git commit -m M", "fd"],
+    ["docker exec app bash", "docker"],
+    ["npx GIT commit -m M", "npx"],
+    ["./echo git commit -m M", "./echo"],
+    ["hash -p /usr/bin/git g", "hash"],
+    ["alias g=git", "alias"],
+    ["alias g='env git commit'", "alias"],
+    ["sudo parallel git commit", "parallel"],
+    ["xargs -I{} ssh example-host git commit {}", "ssh"],
+    ["f() { parallel git commit; }", "parallel"],
+    ["bash -c 'parallel git commit'", "parallel"],
+  ] as const) {
+    assert.equal(unreadRunner(command), name, command);
+  }
+  for (const command of [
+    "parallel echo ::: a", "ssh example-host 'echo git'", "mytool src/git", "mytool ./sh", "mytool 'fix the git hook'",
+    "mytool rc es nu", "alias ll='ls -la'", "mytool --tool=git",
+  ]) {
+    assert.deepEqual(bashPosts(command, repo, home), [], command);
+  }
+});
+
+test("a wrapper applet, a zsh precommand modifier and each command of a find are read past", () => {
+  for (const command of [
+    "busybox env git commit -m M",
+    "toybox env git commit -m M",
+    "busybox timeout 3 git commit -m M",
+    "toybox timeout 3 git commit -m M",
+    "sudo busybox env git commit -m M",
+    "busybox nohup busybox nice git commit -m M",
+    "noglob git commit -m M",
+    "nocorrect git commit -m M",
+    "- git commit -m M",
+    "noglob =git commit -m M",
+    "noglob command git commit -m M",
+    "builtin noglob git commit -m M",
+    "find . -exec git commit -m M \\;",
+    "find . -execdir git commit -m M ';'",
+    "find . -ok git commit -m M \\;",
+    "find . -okdir env git commit -m M \\;",
+    "find . -exec rm {} + -exec git commit -m M \\;",
+    "find . -exec ls + {} \\; -exec git commit -m M \\;",
+    "sudo find . -exec sh -c 'git commit -m M' \\;",
+    "trap 'git commit -m M' EXIT",
+    "trap -- 'git commit -m M' INT TERM",
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  for (const command of ["trap -p EXIT", "trap -l", "trap - EXIT", "trap '' INT", "trap EXIT", "busybox ls git", "emulate sh"]) {
+    assert.deepEqual(texts(command), [], command);
+  }
+  assert.ok(texts("find . -exec git commit -m {} \\;")[0]?.[1]?.includes(UNKNOWN));
+  assert.ok(bashPosts("find . -exec {} \\;", repo, home)[0]?.unreadName !== undefined);
+  assert.ok(unreadShell("emulate sh -c 'git commit -m M'") !== undefined);
+  assert.ok(unreadShell("emulate -LR zsh -c 'git commit -m M'") !== undefined);
+  assert.ok(unreadShell("emulate sh $X") !== undefined);
+  assert.equal(bashPosts('trap "git commit -m $X" EXIT', repo, home)[0]?.unreadScript, "trap git commit -m $X");
+  assert.deepEqual(texts("find . -exec git commit -m + \\;"), [["this commit message", "+"]]);
+  // The message of a commit in the folder of each file found is checked now, whichever repository that is.
+  assert.equal(bashPosts("find . -exec git commit -m M \\;", repo, home)[0]?.message, true);
+  assert.equal(bashPosts("find . -execdir git commit -m M \\;", repo, home)[0]?.message, undefined);
+});
+
+test("a file a trap or find -execdir posts is read as one whose text isn't known", () => {
+  for (const command of [
+    "trap 'gh issue comment 1 -F sub/body.md' EXIT",
+    `trap 'gh issue comment 1 -F ${join(repo, "sub", "body.md")}' EXIT`,
+    "find . -execdir gh issue comment 1 -F sub/body.md \\;",
+  ]) {
+    assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
+  }
+  assert.deepEqual(texts("find . -exec gh issue comment 1 -F sub/body.md \\;"), [
+    ["the body of this comment, from sub/body.md", "From a file.\n"],
+  ]);
+});

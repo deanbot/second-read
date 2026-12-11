@@ -133,6 +133,32 @@ test("the hook finds the git commit behind a wrapper and checks its message, how
   assert.doesNotMatch(masked, new RegExp(TERM));
 });
 
+test("the hook reads the commands find, trap, busybox and zsh's modifiers run, and refuses a command it doesn't read", () => {
+  for (const command of [
+    `noglob git commit -m "${LEAKY}"`,
+    `nocorrect git commit -m "${LEAKY}"`,
+    `- git commit -m "${LEAKY}"`,
+    `busybox env git commit -m "${LEAKY}"`,
+    `toybox timeout 3 git commit -m "${LEAKY}"`,
+    `sudo busybox env git commit -m "${LEAKY}"`,
+    ...["-exec", "-execdir", "-ok", "-okdir"].map((action) => `find . ${action} git commit -m "${LEAKY}" \\;`),
+    `trap 'git commit -m "${LEAKY}"' EXIT`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
+    assert.equal(hook(bash(command.replace(LEAKY, CLEAN))).denied, false, command);
+  }
+  for (const [command, runner] of [
+    ["parallel", "parallel"], ["sudo -u someone parallel", "parallel"], ["ssh example-host", "ssh"], ["fd -x", "fd"],
+  ] as const) {
+    const reason = hook(bash(`${command} git commit -m "${CLEAN}"`)).reason;
+    assert.ok(reason.includes(`it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell`), reason);
+    assert.ok(reason.includes(`Nothing was posted; run the command by itself, without ${runner}, and try again.`), reason);
+  }
+  const emulate = hook(bash(`emulate sh -c 'git commit -m "${CLEAN}"'`)).reason;
+  assert.match(emulate, /it can't find the script `emulate sh -c/);
+  assert.equal(hook(bash("ssh example-host uptime")).denied, false);
+});
+
 test("the hook finds the git commit behind more wrappers, and names a command the shell fills in", () => {
   for (const command of [
     `timeout 30 git commit -m "${LEAKY}"`,
