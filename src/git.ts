@@ -66,18 +66,29 @@ export function isLocalUrl(url: string, platform: NodeJS.Platform): boolean {
   return slash >= 0 && slash < colon;
 }
 
-// Whether any remote of the repository at `cwd` leaves the machine, by each fetch and push URL git would use, with
-// insteadOf and pushInsteadOf applied. A repository with no remotes doesn't. Anything git can't answer counts as
-// leaving.
+export function remoteList(cwd: string, env: NodeJS.ProcessEnv): string[] {
+  return git(["remote"], cwd, env).split("\n").filter(Boolean);
+}
+
+// Every fetch and push URL git would use for a remote, insteadOf and pushInsteadOf applied. One with none is an error.
+export function urlsOf(remote: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
+  return [[], ["--push"]].flatMap((push) => {
+    const urls = git(["remote", "get-url", ...push, "--all", remote], cwd, env).split("\n").filter(Boolean);
+    if (urls.length === 0) throw new GitError(`remote ${remote} has no URL`);
+    return urls;
+  });
+}
+
+// Each remote of the repository at `cwd`, with its URLs.
+export function remoteUrls(cwd: string, env: NodeJS.ProcessEnv): Map<string, string[]> {
+  return new Map(remoteList(cwd, env).map((name) => [name, urlsOf(name, cwd, env)]));
+}
+
+// Whether any remote of the repository at `cwd` leaves the machine. A repository with no remotes doesn't. Anything git
+// can't answer counts as leaving.
 export function remotesLeave(cwd: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
   try {
-    for (const name of git(["remote"], cwd, env).split("\n").filter(Boolean)) {
-      for (const push of [[], ["--push"]]) {
-        const urls = git(["remote", "get-url", ...push, "--all", name], cwd, env).split("\n").filter(Boolean);
-        if (urls.length === 0 || urls.some((url) => !isLocalUrl(url, platform))) return true;
-      }
-    }
-    return false;
+    return [...remoteUrls(cwd, env).values()].flat().some((url) => !isLocalUrl(url, platform));
   } catch {
     return true;
   }
@@ -436,6 +447,11 @@ export function pushRange(stdin: string, cwd: string, env: NodeJS.ProcessEnv): P
   return { include, exclude, tags, refs };
 }
 
+// The commits a push is known not to send.
+function left(range: PushRange, tracked: string | undefined): string[] {
+  return ["--not", ...range.exclude, ...(tracked === undefined ? [] : [`--remotes=${tracked}`])];
+}
+
 function pushedRef(ref: string): PushedRef {
   if (ref.startsWith("refs/heads/")) return { kind: "branch", name: ref.slice("refs/heads/".length) };
   if (ref.startsWith("refs/tags/")) return { kind: "tag", name: ref.slice("refs/tags/".length) };
@@ -478,10 +494,10 @@ export function tagMessages(sha: string, cwd: string, env: NodeJS.ProcessEnv): P
 
 // Streams each pushed commit's message and the lines it adds, one file at a time. A merge adds only the lines that
 // are in none of its parents, as a conflict resolution's are; a line taken from one side came in with the side's
-// own commits, which are read on their own.
+// own commits, which are read on their own. Commits the tracking refs of the remote `tracked` have are left out.
 export async function readPushed(
   range: PushRange,
-  remote: string,
+  tracked: string | undefined,
   cwd: string,
   env: NodeJS.ProcessEnv,
   onText: (pushed: Pushed) => void,
@@ -492,7 +508,7 @@ export async function readPushed(
     "-c", "core.quotePath=false",
     "log", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=dense-combined", "-M", "-p", "-U0",
     "--src-prefix=a/", "--dst-prefix=b/", "--format=format:%x01%h%n%B%x02",
-    ...range.include, "--not", ...range.exclude, `--remotes=${remote}`, "--",
+    ...range.include, ...left(range, tracked), "--",
   ];
   const child = spawn("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
@@ -582,13 +598,13 @@ export interface AllowlistChange {
 // Every change the pushed commits make to a .second-read.toml, in any folder, since the nearest one applies.
 // A merge counts when its version differs from every parent's, as a conflict resolution's does; one that takes a
 // side's version unchanged doesn't, since that version came in with the side's own commits.
-export function allowlistChanges(range: PushRange, remote: string, cwd: string, env: NodeJS.ProcessEnv) {
+export function allowlistChanges(range: PushRange, tracked: string | undefined, cwd: string, env: NodeJS.ProcessEnv) {
   const changes: AllowlistChange[] = [];
   if (range.include.length === 0) return changes;
   const out = git(
     [
       "log", "--no-color", "--no-renames", "--diff-merges=dense-combined", "--raw", "--no-abbrev", "-z",
-      "--format=format:%x01%H", ...range.include, "--not", ...range.exclude, `--remotes=${remote}`, "--",
+      "--format=format:%x01%H", ...range.include, ...left(range, tracked), "--",
     ],
     cwd,
     env,

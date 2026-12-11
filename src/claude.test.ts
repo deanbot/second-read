@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -1027,4 +1027,102 @@ test("mcpPosts reads a file's contents as the lines it adds, under its path", ()
       ["files[0].path of push_files", "src/a.test.ts", undefined],
     ],
   );
+});
+
+test("a post says which repository it goes to only in a call that's one command, its words written out", () => {
+  const to = (command: string) => {
+    const posts = bashPosts(command, repo, home);
+    assert.ok(posts.length > 0, command);
+    return posts.map((p) => p.to).find((t) => t !== undefined);
+  };
+  const git = { from: "git" };
+  mkdirSync(join(scratch, "elsewhere", "inner"), { recursive: true });
+  symlinkSync(join(scratch, "elsewhere"), join(repo, "link"));
+  const full = { repos: ["github.com/example-org/example"] };
+  const url = "https://github.com/example-org/example";
+  const known: [string, object][] = [
+    ["git commit -m M", git],
+    [`git commit -am 'It costs $5, a \`b\` and (c) | d\n\nBody; more.' -m "A \\"quoted\\" \\$x"`, git],
+    ["git tag -a v1 -m M", git],
+    ["git -C sub commit -m M", git],
+    ["git -C . -C sub commit -m M", git],
+    [`git -C ${realpathSync(join(repo, "sub"))} commit -m M`, git],
+    ["gh issue comment 4 -b B -R github.com/example-org/example", full],
+    ["gh pr create --title 'A title' --body=B --repo=github.com/example-org/example", full],
+    [`gh issue create -t T -R ${url}`, { repos: [url] }],
+    [`gh pr comment ${url}/pull/4 -b B`, { repos: [url] }],
+    ["  gh release create v1 -R github.com/example-org/example\n", full],
+    ["gh api repos/example-org/example/issues -f title=T --hostname=github.com", full],
+    ["gh api --hostname github.com /repos/example-org/example/pulls/4/comments -f 'body=B c'", full],
+    ["gh api --hostname github.com repos/example-org/example/issues/4 -X PATCH -f body=B", full],
+  ];
+  for (const [command, expected] of known) assert.deepEqual(to(command), expected, command);
+
+  const NAMED = `gh issue comment 4 -b B -R github.com/example-org/example`;
+  const unclear = [
+    // The repository isn't named in full, or is named twice.
+    "gh pr create -t T -b B",
+    "gh issue comment 4 -b B -R example-org/example",
+    `gh pr comment ${url}/pull/4 -b B -R github.com/example-org/example`,
+    `gh issue edit ${url}/issues/4 ${url}/issues/5 -t T`,
+    // A part the shell fills in.
+    `gh pr comment "$URL" -b B`,
+    `${NAMED} $FLAGS`,
+    `${NAMED} --label "$(cat label)"`,
+    `${NAMED} --label \`cat label\``,
+    "gh api --hostname github.com repos/example-org/example/issues/$N/comments -f body=B",
+    `${NAMED} =git`,
+    `${NAMED} ~/x`,
+    // Another command beside it, or a part of one.
+    ...[
+      "cd /elsewhere && X", "cd /elsewhere; X", "cd /elsewhere\nX", "cd /elsewhere & X", "cd /elsewhere | X",
+      "false || cd /elsewhere; X", "if true; then cd /elsewhere; fi; X", "pushd -n /elsewhere; X", "{ X; }", "(X)",
+      "! X", "X &", "X | cat", "X > out", "X 2>&1", "X < in", "X; true", "X\ntrue", "source .env; X", ". .env; X",
+      'export "$(cat .env)"; X', "export GH_HOST=example.com; X", "read GH_HOST; X", "set -a; X", "./setup.sh; X",
+      "gh() { command gh; }; X", "echo x > .git/config; X", "echo x | tee .git/config; X", "gh config set a b; X",
+      "gh auth switch; X", "git remote add x y; X", "git add -A && X", "GH_HOST=example.com X", "HOME=/elsewhere X",
+      "env X", "sudo X", "time X", "command X", "echo 4 | xargs X", "for x in a; do X; done", "bash -c 'X'", "eval 'X'",
+    ].flatMap((form) => [form.replace("X", () => NAMED), form.replace("X", () => "git commit -m M")]),
+    "git -c remote.origin.url=x commit -m M",
+    // A folder that could be another one once its links are followed, or that isn't there.
+    "git -C link commit -m M",
+    "git -C link/inner commit -m M",
+    "git -C link/.. commit -m M",
+    "git -C sub/.. commit -m M",
+    "git -C .. commit -m M",
+    "git -C link -C . commit -m M",
+    "git -C missing commit -m M",
+    "git --git-dir=/elsewhere commit -m M",
+    // Posts with no repository, a request with no host, or an endpoint that isn't clear.
+    "gh api repos/example-org/example/issues -f title=T",
+    "gh gist create -d D -",
+    "gh repo edit github.com/example-org/example -d D",
+    "gh api --hostname github.com graphql -f 'query=mutation { x }'",
+    "gh api --hostname github.com 'repos/{owner}/{repo}/../x/issues' -f title=T",
+    "gh api --hostname github.com repos/example-org/example/forks -f name=N",
+    "gh api --hostname github.com repos/example-org/example -X PATCH -f description=D",
+    "gh api --hostname github.com repos/example-org/example/issues/../../../a/b/issues -f title=T",
+    "gh api --hostname github.com repos/example-org/example/issues/%2e%2e -f title=T",
+    "gh api --hostname github.com repos/example-org/example//issues -f title=T",
+    "gh api --hostname github.com orgs/example-org/example/issues -f title=T",
+  ];
+  for (const command of unclear) assert.equal(to(command), undefined, command);
+});
+
+test("a GitHub tool's post goes to the owner and repo it's given, for the tools whose text stays there", () => {
+  const to = (tool: string, input: object) => mcpPosts(`mcp__github__${tool}`, input, repo)[0]!.to;
+  const at = { owner: "example-org", repo: "example" };
+  const full = { repos: ["github.com/example-org/example"] };
+  for (const tool of ["create_issue", "createIssue", "add_issue_comment", "create_pull_request", "create_release", "pull_request_review_write"]) {
+    assert.deepEqual(to(tool, { ...at, title: "T" }), full, tool);
+  }
+  assert.equal(to("create_issue", { owner: "example-org", title: "T" }), undefined);
+  assert.equal(to("create_issue", { ...at, owner: 1, title: "T" }), undefined);
+  assert.equal(to("create_issue", { ...at, title: "T", issues: [{ repo: "another" }] }), undefined);
+  for (const tool of [
+    "fork_repository", "create_repository", "createRepository", "createRepositoryUsingTemplate", "create_gist",
+    "createGist", "transfer_issue", "transferIssue", "forkRepository", "push_files", "a_tool_not_listed",
+  ]) {
+    assert.equal(to(tool, { ...at, title: "T" }), undefined, tool);
+  }
 });

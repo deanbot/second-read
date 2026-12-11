@@ -59,6 +59,7 @@ import {
   uninstallHooks,
   uninstallManaged,
 } from "./git.ts";
+import { type Destination, destinationNames, pushTarget } from "./remotes.ts";
 import { UNKNOWN } from "./shell.ts";
 
 export interface Io {
@@ -162,12 +163,15 @@ interface ChosenFile {
 
 // Your config and the repository's allowlist, from the repository at `cwd`: the one being posted to. With null, for a
 // post whose folder isn't known, it's your config alone. A config file named on purpose that's missing is a mistake,
-// so the check fails rather than go on without your terms.
+// so the check fails rather than go on without your terms. `to` gives the names of the repositories the text may reach,
+// for the entries your config scopes to some, and is asked only when it has any. `terms` is every private term, those
+// left out of the rules there included, for a report that mustn't print one.
 function loadRules(
   io: Io,
   cwd: string | null = io.cwd,
   userFile?: ChosenFile,
-): { identity: Identity; rules: Rules; exemptFiles: string[]; checkLocalCommits: boolean } {
+  to?: () => (string | undefined)[],
+): { identity: Identity; rules: Rules; terms: string[]; exemptFiles: string[]; checkLocalCommits: boolean } {
   const identity = io.identity();
   if (userFile !== undefined && !existsSync(userFile.path)) {
     throw new Error(
@@ -180,14 +184,20 @@ function loadRules(
   const repo = repoPath === undefined ? undefined : loadRepoConfig(repoPath, user.terms);
   return {
     identity,
-    rules: mergeRules(user, repo),
+    rules: mergeRules(user, repo, user.scopes.length > 0 ? to?.() : undefined),
+    terms: user.terms,
     exemptFiles: repo?.exemptFiles ?? [],
     checkLocalCommits: user.checkLocalCommits,
   };
 }
 
+function namesFor(io: Io, to: Destination | undefined, cwd = io.cwd): () => (string | undefined)[] {
+  return () => (to === undefined ? [] : destinationNames(to, cwd, io.env));
+}
+
+// Where the text goes isn't known, so it's taken as a commit in the repository here.
 async function runCheck(io: Io, { kind }: { kind?: Kind }): Promise<number> {
-  const { identity, rules } = loadRules(io);
+  const { identity, rules } = loadRules(io, io.cwd, undefined, namesFor(io, { from: "git" }));
   const text = (await io.readStdin()).toString("utf8");
   const findings = check(text, { identity, rules, ...(kind ? { kind } : {}) });
   if (findings.length === 0) return EXIT.clean;
@@ -293,7 +303,10 @@ async function checkHook(
   hookPath: string,
   gitArgs: string[],
 ): Promise<number> {
-  const { identity, rules, exemptFiles, checkLocalCommits } = loadRules(io, io.cwd, guard.file);
+  // A commit can go to any of the repository's remotes later, and a push to any URL of its own.
+  const target = name === "pre-push" ? pushTarget(gitArgs[0] ?? "", gitArgs[1] ?? "", io.cwd, io.env) : undefined;
+  const to = target ? () => target.names : namesFor(io, { from: "git" });
+  const { identity, rules, exemptFiles, checkLocalCommits } = loadRules(io, io.cwd, guard.file, to);
   const exempt = exemptMatcher(exemptFiles);
   let input: Buffer | undefined;
   let sections: Section[];
@@ -325,7 +338,7 @@ async function checkHook(
       found.names.push(ref);
     }
     const tagRefs = new Set(range.refs.filter((r) => r.kind === "tag").map((r) => r.name));
-    await readPushed(range, gitArgs[0] ?? "", io.cwd, io.env, (pushed) => {
+    await readPushed(range, target?.tracked, io.cwd, io.env, (pushed) => {
       // An annotated tag holds its own name, which goes with it whatever the ref is called. Either way the fix is
       // a new tag: rewriting it with git tag -f keeps the name.
       if (pushed.kind === "tag" && tagRefs.has(pushed.commit)) {
@@ -347,7 +360,7 @@ async function checkHook(
       if (pushed.kind === "tag") found.tags.add(pushed.commit);
       else found.commits++;
     });
-    changes = unreviewed(allowlistChanges(range, gitArgs[0] ?? "", io.cwd, io.env), io.env[ALLOWLIST_REVIEWED]);
+    changes = unreviewed(allowlistChanges(range, target?.tracked, io.cwd, io.env), io.env[ALLOWLIST_REVIEWED]);
   }
   sections = sections.filter((s) => s.findings.length > 0);
   if (sections.length > 0) {
@@ -561,7 +574,7 @@ async function checkShim(
 ): Promise<number> {
   let input: Buffer | undefined;
   if (post) {
-    const { identity, rules } = loadRules(io, io.cwd, guard.file);
+    const { identity, rules } = loadRules(io, io.cwd, guard.file, namesFor(io, post.to));
     if (post.bodyFiles.includes("-") && !(post.stdinIfPiped && io.stdinIsTTY)) input = await io.readStdin();
     const stdin = input?.toString("utf8") ?? "";
     const texts = postTexts(post, (file) => (file === "-" ? stdin : readFileSync(resolve(io.cwd, file), "utf8")));
@@ -774,12 +787,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `Nothing was posted; write the text out in the command, or in a file passed by its path, and try again.\n`
     );
   }
-  const rules = new Map<string | null, ReturnType<typeof loadRules>>();
+  const rules = new Map<string, ReturnType<typeof loadRules>>();
   const sections = posts
     .map((post) => {
       const folder = post.unsure ? null : post.cwd;
-      if (!rules.has(folder)) rules.set(folder, loadRules(io, folder, userFile));
-      const { identity, rules: merged, exemptFiles } = rules.get(folder)!;
+      const key = JSON.stringify([folder, post.to]);
+      if (!rules.has(key)) rules.set(key, loadRules(io, folder, userFile, namesFor(io, post.to, post.cwd)));
+      const { identity, rules: merged, exemptFiles } = rules.get(key)!;
       const exempt = post.file !== undefined && exemptMatcher(exemptFiles)(post.file);
       const options = { identity, rules: merged, kind: post.kind };
       const { where, text } = post;
@@ -789,7 +803,7 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
     .filter((s) => s.findings.length > 0);
   // Every post has the same user config, whichever repository it goes to. A value is masked before it's quoted:
   // quoting escapes a newline or a backslash, which would keep a term in it from being found afterwards.
-  const terms = [...rules.values()][0]?.rules.terms ?? [];
+  const terms = [...rules.values()][0]?.terms ?? [];
   const quote = (text: string) => JSON.stringify(maskTerms(text, terms));
   if (sections.length > 0) return report(sections, FIX_TEXT, { hideTerms: terms, quote });
   // A file's contents are code, which the word check covers. Everything else is prose the model reads, with only

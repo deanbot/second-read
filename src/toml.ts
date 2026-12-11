@@ -1,7 +1,11 @@
-// The small part of TOML the config files need: top-level keys set to strings, booleans or arrays of strings,
-// with comments. Anything else is an error, so a file never means something other than what it says.
+// The small part of TOML the config files need: keys set to strings, booleans or arrays of strings, at the top level
+// or in [[name]] blocks, with comments. Anything else is an error, so a file never means something other than what it
+// says.
 
 export type TomlValue = string | boolean | string[];
+export type TomlBlock = Record<string, TomlValue>;
+// A key's value, or every [[key]] block in order.
+export type TomlDocument = Record<string, TomlValue | TomlBlock[]>;
 
 export class TomlError extends Error {
   line: number;
@@ -11,37 +15,82 @@ export class TomlError extends Error {
   }
 }
 
-export function parseToml(source: string): Record<string, TomlValue> {
-  return new Parser(source).document();
+// `blocks` names the [[blocks]] the file may hold. An error in one never holds what's written there, a name or a key,
+// since that can be what the file keeps private.
+export function parseToml(source: string, blocks: string[] = []): TomlDocument {
+  return new Parser(source, blocks).document();
 }
 
 class Parser {
   private s: string;
   private i = 0;
   private line = 1;
+  private allowed: string[];
 
-  constructor(source: string) {
+  constructor(source: string, allowed: string[]) {
+    this.allowed = allowed;
     this.s = source.replace(/^﻿/, "");
   }
 
-  document(): Record<string, TomlValue> {
-    const out: Record<string, TomlValue> = Object.create(null);
+  document(): TomlDocument {
+    const out: TomlDocument = Object.create(null);
+    const blocks = new Map<string, TomlBlock[]>();
+    // What the next key belongs to: the file, or after a header, its block, to the next header.
+    let table: TomlDocument | TomlBlock = out;
+    let place = "";
     for (;;) {
       this.skipBlankLines();
       if (this.done()) return out;
-      if (this.peek() === "[") throw this.error("tables aren't supported; put every key at the top level");
+      if (this.peek() === "[") {
+        const headerLine = this.line;
+        const name = this.header();
+        const block: TomlBlock = Object.create(null);
+        const list = blocks.get(name) ?? [];
+        if (list.length === 0) {
+          if (Object.hasOwn(out, name)) throw new TomlError(`"${name}" is set more than once`, headerLine);
+          blocks.set(name, list);
+          out[name] = list;
+        }
+        list.push(block);
+        table = block;
+        place = `[[${name}]] block ${list.length}`;
+        continue;
+      }
       const keyLine = this.line;
       const key = this.key();
       this.skipSpace();
       this.expect("=");
       this.skipSpace();
       const value = this.value();
-      if (Object.hasOwn(out, key)) throw new TomlError(`"${key}" is set more than once`, keyLine);
-      out[key] = value;
-      this.skipSpace();
-      this.skipComment();
-      if (!this.done() && !this.newline()) throw this.error("expected the end of the line");
+      if (Object.hasOwn(table, key)) {
+        throw new TomlError(place ? `${place} sets a key more than once` : `"${key}" is set more than once`, keyLine);
+      }
+      table[key] = value;
+      this.endLine();
     }
+  }
+
+  private header(): string {
+    if (!this.s.startsWith("[[", this.i)) throw this.error("[tables] aren't supported; only [[name]] blocks are");
+    this.i += 2;
+    this.skipSpace();
+    const line = this.line;
+    const name = this.key();
+    if (!this.allowed.includes(name)) {
+      const known = this.allowed.map((block) => `[[${block}]]`).join(" and ");
+      throw new TomlError(`a [[block]] it doesn't know${known && `; it knows ${known}`}`, line);
+    }
+    this.skipSpace();
+    this.expect("]");
+    this.expect("]");
+    this.endLine();
+    return name;
+  }
+
+  private endLine(): void {
+    this.skipSpace();
+    this.skipComment();
+    if (!this.done() && !this.newline()) throw this.error("expected the end of the line");
   }
 
   private key(): string {

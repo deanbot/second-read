@@ -20,6 +20,7 @@ test("parseGh reads the title, body and body files of a posting command", () => 
     emails: [],
     labels: [],
     assets: [],
+    to: { from: "gh" },
   });
   assert.deepEqual(parseGh(["pr", "review", "5", "--approve", "-F", "-", "-bAlso", "-t=x"]), {
     kind: "review",
@@ -35,6 +36,7 @@ test("parseGh reads the title, body and body files of a posting command", () => 
     emails: [],
     labels: [],
     assets: [],
+    to: { from: "gh" },
   });
 });
 
@@ -85,6 +87,7 @@ test("parseGh reads a merge commit's subject and body", () => {
     emails: [],
     labels: [],
     assets: [],
+    to: { from: "gh" },
   });
   assert.deepEqual(
     postTexts(post!, () => "From the file"),
@@ -292,4 +295,37 @@ test("parseGh stops at --, and leaves every other command alone", () => {
   assert.equal(parseGh(["label", "delete", "bug"]), undefined);
   assert.equal(parseGh(["repo", "view", "example/repo"]), undefined);
   assert.equal(parseGh([]), undefined);
+});
+
+test("a posting command's destination is what it names, or what gh picks", () => {
+  const to = (command: string) => parseGh(command.split(" "))?.to;
+  const url = "https://github.com/example-org/example";
+  for (const command of ["pr create -t T", "issue comment 4 -b B", "release create v1", "label create bug", "pr comment -b B", `issue create -b ${url}/issues/4`]) {
+    assert.deepEqual(to(command), { from: "gh" }, command);
+  }
+  for (const flag of ["-R a/b", "-Ra/b", "-R=a/b", "--repo a/b", "--repo=a/b"]) {
+    assert.deepEqual(to(`issue create ${flag} -t T`), { repos: ["a/b"] }, flag);
+    assert.deepEqual(to(`${flag} pr comment 4 -b B`), { repos: ["a/b"] }, flag);
+  }
+  // The last one counts for gh, and every one has to match here.
+  assert.deepEqual(to("issue create -R a/b -R c/d"), { repos: ["a/b", "c/d"] });
+  assert.deepEqual(to("issue create -t T -R"), { repos: [""] });
+  // An issue's or pull request's URL names its repository, whatever --repo says.
+  assert.deepEqual(to(`issue comment ${url}/issues/4 -b B`), { repos: [url] });
+  assert.deepEqual(to(`pr edit ${url}/pull/4#top -t T -R a/b`), { repos: ["a/b", url] });
+  assert.deepEqual(to(`pr comment ${url}/tree/main -b B`), { repos: [""] });
+  assert.deepEqual(to(`pr comment ftp://github.com/a/b/pull/4 -b B`), { repos: [""] });
+  // With other arguments beside it, it may be a flag's value.
+  assert.equal(to(`issue edit 4 --unknown ${url}/issues/4 -t T`), undefined);
+  // A release's tag or a label's name is never a destination.
+  assert.deepEqual(to(`label create ${url}/issues/4`), { from: "gh" });
+  assert.deepEqual(to(`release create ${url}/issues/4`), { from: "gh" });
+  assert.deepEqual(to(`label edit ${url}/issues/4 -d D`), { from: "gh" });
+  // Creating takes no URL, so one there is the value of a flag this doesn't know.
+  assert.deepEqual(to(`issue create --unknown ${url}/issues/4 -t T`), { from: "gh" });
+  for (const command of ["gist create a.md", "repo create a/b", "repo edit -d D", "repo rename x"]) {
+    const post = parseGh(command.split(" "));
+    assert.ok(post, command);
+    assert.equal(post.to, undefined, command);
+  }
 });

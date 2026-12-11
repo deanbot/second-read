@@ -1,9 +1,10 @@
 // What a Claude Code tool call would post: the text of gh and git commands run through Bash, and the text of a
 // GitHub tool from an MCP server.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
+import { type Destination, isHostless } from "./remotes.ts";
 import {
   around, type Block, equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END,
   unknown,
@@ -27,6 +28,8 @@ export interface Post {
   // A message git commit or git tag makes in the repository at `cwd`, which a repository whose remotes never leave
   // the machine checks when it's pushed rather than now.
   message?: boolean;
+  // The repository the post goes to, when the call says so beyond doubt: for an entry scoped to named repositories.
+  to?: Destination;
   // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
   unreadWrapper?: { wrapper: string; option: string };
   // For a command whose name the shell fills in, that word as written.
@@ -50,8 +53,15 @@ export function bashPosts(command: string, cwd: string, home: string): Post[] {
   // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
   // or change its remotes first has every message checked now.
   if (state.steered) for (const post of posts) delete post.message;
+  // Anything beside the one command could change where it posts, so then no post's destination is taken as known.
+  if (!LITERAL_COMMAND.test(command)) for (const post of posts) delete post.to;
   return posts;
 }
+
+// A call that's one gh or git command and nothing else, its words written out: bare characters no shell reads as
+// syntax, '…', or "…" with nothing in it for the shell to fill in.
+const LITERAL_COMMAND =
+  /^\s*(?:gh|git)(?:[ \t]+(?!=)(?:[\w@%+=:,./-]|'[^']*'|"(?:[^"$`\\]|\\["$`\\])*")+)+\s*$/;
 
 // The hook runs before the command does, so a file the command writes on its way to posting it is read from the
 // command, never from disk, where it may not exist yet or may hold an older text.
@@ -856,6 +866,9 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
   if (args[0] === "api") return ghApiPosts(args.slice(1), reader(stdin, dir, written), dir);
   const post = parseGh(args);
   if (!post) return [];
+  // Only a repository the command names once, with its host, is sure: gh could take any other from its environment.
+  const repos = post.to !== undefined && "repos" in post.to ? post.to.repos : [];
+  const to = repos.length === 1 && !isHostless(repos[0]!) ? { to: { repos } } : {};
   // gh expands a glob among a release's assets only when it runs, past files the command may make first.
   return [
     ...postNames(post, (pattern) => [unknown(pattern)]).map(([where, text]) => ({
@@ -864,6 +877,7 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
       text,
       cwd: dir,
       name: true,
+      ...to,
     })),
     ...postTexts(post, reader(stdin, dir, written)).map(([where, text, label]) => ({
       where,
@@ -871,6 +885,7 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
       kind: post.kind,
       text,
       cwd: dir,
+      ...to,
     })),
   ];
 }
@@ -879,12 +894,25 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
 const GH_API_VALUE_FLAGS = new Set(["-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q",
   "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache", "--input"]);
 
+// Where a gh api request goes, for the endpoints whose text stays in the repository they name, when --hostname gives
+// the host: gh takes any other from its environment or its own config. An endpoint the server could read as another
+// one isn't clear.
+const API_REPO =
+  /^\/?repos\/([^/]+\/[^/]+)\/(?:issues|pulls|comments|commits|releases|labels|milestones|git|contents)(?:[/?]|$)/;
+
+function apiDestination(endpoint: string, hostname: string | undefined): { to?: Destination } {
+  const repo = API_REPO.exec(endpoint)?.[1];
+  if (hostname === undefined || repo === undefined || /\.\.|\/\/|[%#\\]/.test(endpoint)) return {};
+  return { to: { repos: [`${hostname}/${repo}`] } };
+}
+
 // gh api sends its fields, or the --input file, and switches to POST when it has either. A GraphQL query that
 // isn't a mutation only reads.
 function ghApiPosts(args: string[], read: (file: string) => string, dir: string): Post[] {
   let endpoint: string | undefined;
   let method: string | undefined;
   let input: string | undefined;
+  let hostname: string | undefined;
   const fields: { field: string; typed: boolean }[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -907,6 +935,7 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
     if (value === undefined) continue;
     if (name === "-X" || name === "--method") method = value.toUpperCase();
     else if (name === "--input") input = value;
+    else if (name === "--hostname") hostname = value;
     else if (name === "-f" || name === "--raw-field") fields.push({ field: value, typed: false });
     else if (name === "-F" || name === "--field") fields.push({ field: value, typed: true });
   }
@@ -943,7 +972,8 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
     }
     if (json !== undefined) for (const [path, leaf] of leaves(json)) entry(`${path} in `, leaf);
   }
-  return texts.map(([where, text, label]) => ({ where, label, kind, text, cwd: dir }));
+  const to = apiDestination(endpoint ?? "", hostname);
+  return texts.map(([where, text, label]) => ({ where, label, kind, text, cwd: dir, ...to }));
 }
 
 function apiKind(endpoint: string): Kind {
@@ -1019,12 +1049,15 @@ function gitPosts(
   // Whether the repository the message goes to is surely the one at `dir`: no option before the command but a
   // -C the hook can follow.
   let plain = true;
+  // Whether git surely reads each -C as the folder `dir` names.
+  let direct = true;
   let i = 0;
   for (; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-C") {
       const to = args[++i];
       if (to !== undefined && !to.includes(UNKNOWN)) {
+        if (!isDirect(dir, to)) direct = false;
         dir = resolve(dir, to);
         if (isAbsolute(to)) files = { ...files, unsure: false };
       } else plain = false;
@@ -1046,7 +1079,19 @@ function gitPosts(
     cwd: dir,
     ...(files.unsure ? { unsure: true } : {}),
     ...(plain ? { message: true } : {}),
+    ...(plain && direct ? { to: { from: "git" as const } } : {}),
   }));
+}
+
+// Whether a path names the same folder read as text and read by the system, which follows each link in it before a ..
+// after it: one with no .. and no link past the folder it starts from.
+function isDirect(dir: string, path: string): boolean {
+  if (path.split(/[\\/]/).includes("..")) return false;
+  try {
+    return realpathSync(resolve(dir, path)) === resolve(realpathSync(dir), path);
+  } catch {
+    return false;
+  }
 }
 
 // A glob or brace expansion the shell turns into other words, or into none, in a git call: in its options or
@@ -1121,6 +1166,16 @@ export function isGithubTool(name: string): boolean {
   return name.startsWith("mcp__") && /github/i.test(name);
 }
 
+// The GitHub tools whose text stays in the repository they're given: the ones for issues, pull requests, comments,
+// reviews and releases, by name, in lower case and without separators.
+const SCOPED_TOOLS = new Set([
+  "createissue", "updateissue", "issuewrite", "addissuecomment", "createpullrequest", "updatepullrequest",
+  "mergepullrequest", "pullrequestreviewwrite", "createpullrequestreview", "creatependingpullrequestreview",
+  "createandsubmitpullrequestreview", "submitpendingpullrequestreview", "addpullrequestreviewcomment",
+  "addpullrequestreviewcommenttopendingreview", "addcommenttopendingreview", "addreplytopullrequestcomment",
+  "createrelease", "updaterelease",
+]);
+
 // Every string a GitHub tool is given, but for tools that only read. A file's contents are checked as the lines a
 // push would add to it.
 export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] {
@@ -1128,6 +1183,8 @@ export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] 
   if (/^(get|list|search|read)_|_read$/.test(tool)) return [];
   const kind = toolKind(tool);
   const posts: Post[] = [];
+  // Whether the input names a repository anywhere but at its top, so where each part goes isn't clear.
+  let nested = false;
   const walk = (value: unknown, path: string) => {
     if (typeof value === "string") {
       posts.push({ where: `${path || "the input"} of ${tool}`, kind, text: value, cwd });
@@ -1142,12 +1199,18 @@ export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] 
         posts.push({ where: `${file}, as ${tool} writes it`, kind: "commit", text: record.content as string, cwd, file });
       }
       for (const [key, v] of entries) {
+        if (DESTINATION_KEYS.has(key) && path !== "") nested = true;
         if (DESTINATION_KEYS.has(key) || (isFile && key === "content")) continue;
         walk(v, path ? `${path}.${key}` : key);
       }
     }
   };
   walk(input, "");
+  const { owner, repo } = (input ?? {}) as Record<string, unknown>;
+  const scoped = SCOPED_TOOLS.has(tool.toLowerCase().replace(/[-_]/g, ""));
+  if (scoped && !nested && typeof owner === "string" && typeof repo === "string") {
+    for (const post of posts) post.to = { repos: [`github.com/${owner}/${repo}`] };
+  }
   return posts;
 }
 

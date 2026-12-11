@@ -61,6 +61,16 @@ So the check has to run **before** a post goes out, and it can't rely on the per
     exception is the account's own default folder, built from the home folder the OS account names rather than
     `HOME`, which no repository can choose: there a missing file means no terms yet, and a home folder that's a
     git repository is fine;
+  - `[[term_exceptions]]` and `[[scoped_allow]]` blocks in the user's file let a private term, or emails and paths,
+    through to named repositories only. `remotes` globs are matched against each remote's URL reduced to
+    `host/owner/repo`, and have to write out some of the owner or repository. An entry applies only when every
+    repository the text can reach matches: for a push, every fetch and push URL of its remote; for a commit message or
+    `check`, those of every remote; for a post through the shim, the repository it names, or when it names none, every
+    remote and saved default. The plugin sees a call before the shell does, so it applies one only to a call that's a
+    single literal `gh` or `git` command, a `gh` one naming its repository and host, or to a listed GitHub tool. No
+    remote, a local one, a URL that can't be read, or a post whose repository isn't clear means no exception. An
+    exception covers all its term matches, and an excepted term is still masked in a report. An error in a block gives
+    its number or line, never a name, term or glob written there;
   - a repository's `.second-read.toml`: an allowlist only, never private terms. Anyone with write access can change
     it, so an entry that switches a whole check off is an error, and `pre-push` refuses a change to it until the
     new version's blob id, or the id of the commit that deletes it, is given. Its `exempt_files` globs name files
@@ -73,7 +83,8 @@ So the check has to run **before** a post goes out, and it can't rely on the per
 ## 4. Guards anyone can use
 
 - **git:** `commit-msg` checks the message. `pre-push` checks the messages and added lines of the commits being
-  pushed, and the names the remote's branches and tags get; a deletion is never refused. A merge's added lines are
+  pushed, and the names the remote's branches and tags get; a deletion is never refused. It leaves out commits the
+  remote's tracking refs have only when all the remote's URLs name one repository. A merge's added lines are
   the ones in none of its parents, as in a conflict resolution. `second-read hooks install` adds them to a
   repository, alongside any hooks already there. In a repository whose remotes all stay on the machine (none, or
   only plain paths and `file://` URLs, read through `git remote get-url` so `insteadOf` counts), `commit-msg` and
