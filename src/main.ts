@@ -729,6 +729,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `write a script file's path out or cd to its folder first, or run its commands directly, and try again.\n`
     );
   }
+  const syntax = posts.find((p) => p.unreadSyntax !== undefined)?.unreadSyntax;
+  if (syntax !== undefined) {
+    return (
+      `second-read: it can't read the shell syntax at \`${syntax}\`, so it can't tell which commands run or what ` +
+      `they post.\nNothing was posted; write the commands out another way, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (

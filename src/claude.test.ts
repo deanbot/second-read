@@ -341,6 +341,115 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
   }
 });
 
+test("bashPosts reads the commands in case items and function bodies, nested in each other, subshells and substitutions", () => {
+  const commit = [["this commit message", "M"]];
+  for (const command of [
+    `case x in *) git commit -m M;; esac`,
+    `case "$1" in\n  a|b) echo a ;;\n  (c)\n    git commit -m M\n    ;;\nesac`,
+    `case x in a) true;& b) git commit -m M;;& c) :;| d) :;; esac`,
+    `case x { a) git commit -m M;; }`,
+    `case x in a) case y in b) git commit -m M;; esac;; esac`,
+    `(case x in a) git commit -m M;; esac)`,
+    `echo $(case x in a) git commit -m M;; esac)`,
+    `f() { case x in a) git commit -m M;; esac; }`,
+    `case x in a) f() { git commit -m M; };; esac`,
+    `f() { git commit -m M; }; f`,
+    `f () { git commit -m M; }`,
+    `function f { git commit -m M; }`,
+    `function f() { git commit -m M; }`,
+    `f() ( git commit -m M )`,
+    `f() { (git commit -m M); }`,
+    `x=$(f() { git commit -m M; })`,
+    `function { git commit -m M; }`,
+    `() { git commit -m M; }`,
+    `for f in *.ts; do case "$f" in *.ts) git commit -m M;; esac; done`,
+    `sudo bash -c 'case x in a) git commit -m M;; esac'`,
+  ]) {
+    assert.deepEqual(texts(command), commit, command);
+  }
+  // Substitutions in a case's subject and patterns run first.
+  assert.deepEqual(texts(`case $(git commit -m M) in $(gh pr comment 1 -b B)) :;; esac`), [
+    ["this commit message", "M"],
+    ["the body of this comment", "B"],
+  ]);
+});
+
+test("bashPosts reads shell syntax the parser doesn't read as unread, and everyday loops and tests as before", () => {
+  const syntax = (command: string) => bashPosts(command, repo, home).find((p) => p.unreadSyntax !== undefined);
+  for (const [command, form] of [
+    [`case x in a) git commit -m M`, "case x in a) git commit -m M"],
+    [`case x a) git commit -m M;; esac`, "case x a) git commit -m M;; esac"],
+    [`case x in a git commit -m M;; esac`, "case x in a git commit -m M;; esac"],
+    [`coproc git commit -m M`, "coproc git commit"],
+    [`coproc N { git commit -m M; }`, "coproc N {"],
+    [`coproc N ( git commit -m M )`, "coproc N ("],
+    [`repeat 3 git commit -m M`, "repeat 3 git"],
+    [`foreach x (a b) git commit -m M; end`, "foreach x ("],
+    [`{ :; } always { git commit -m M; }`, "} always {"],
+    [`function f g { git commit -m M; }`, "function f g"],
+    [`for x (a b) git commit -m M`, "for x ("],
+    [`select x (a b) git commit -m M`, "select x ("],
+    [`for ((i = 0; i < 1; i++)) git commit -m M`, "for git commit"],
+    [`if [[ -n x ]] git commit -m M`, "]] git"],
+    [`while [[ -n x ]] { git commit -m M; }`, "]] {"],
+    [`f() { coproc git commit -m M; }`, "coproc git commit"],
+    [`(repeat 3 git commit -m M)`, "repeat 3 git"],
+    [`bash -c 'coproc git commit -m M'`, "coproc git commit"],
+  ] as const) {
+    const post = syntax(command);
+    assert.equal(post?.unreadSyntax, form, command);
+    assert.ok(post.text.includes(UNKNOWN), command);
+  }
+  for (const command of [
+    `for f in *.ts; do git commit -m M; done`,
+    `for ((i = 0; i < 1; i++)); do git commit -m M; done`,
+    `while read -r l; do git commit -m M; done < <(git log)`,
+    `if [ -f x ]; then git commit -m M; fi`,
+    `if [[ -n x ]]; then git commit -m M; fi`,
+    `[[ $x =~ ^(a|b)$ ]] && git commit -m M`,
+    `select x in a b; do git commit -m M; break; done`,
+    `if (git commit -m M); then :; fi`,
+    `time (git commit -m M)`,
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+});
+
+test("bashPosts reads a command word with parentheses after its text as a name the shell fills in", () => {
+  for (const [command, word] of [
+    [`/bin/gi(t) commit -m M`, "/bin/gi(t)"],
+    [`"/bin/gi"(t) commit -m M`, "/bin/gi(t)"],
+    [`@(git) commit -m M`, "@(git)"],
+    [`sudo /bin/gi(t) commit -m M`, "/bin/gi(t)"],
+    [`sudo -u a(b) git commit -m M`, "a(b)"],
+    [`busybox s(h) -c 'git commit -m M'`, "s(h)"],
+    [`f() { /bin/gi(t) commit -m M; }`, "/bin/gi(t)"],
+    [`case x in a) /bin/gi(t) commit -m M;; esac`, "/bin/gi(t)"],
+  ] as const) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.equal(posts[0]!.unreadName, word, command);
+  }
+  // In git's or gh's words, as a word.
+  assert.equal(bashPosts(`git commit -m M(x)`, repo, home)[0]?.unreadWord, "M(x)");
+  assert.equal(bashPosts(`gh pr comment 1 -b B(x)`, repo, home)[0]?.unreadWord, "B(x)");
+  assert.deepEqual(texts(`git commit -m 'M(x)'`), [["this commit message", "M(x)"]]);
+});
+
+test("bashPosts reads export, declare and their appends of a startup file's variable as moving where git runs", () => {
+  for (const command of [
+    `export BASH_ENV+=x; git commit -m M`,
+    `declare -x ZDOTDIR+=x; git commit -m M`,
+    `export ENV=x; git commit -m M`,
+    `export BASH_ENV; git commit -m M`,
+  ]) {
+    const [post] = bashPosts(command, repo, home);
+    assert.equal(post?.text, "M", command);
+    assert.equal(post.message, undefined, command);
+  }
+  assert.equal(bashPosts(`export X+=x; git commit -m M`, repo, home)[0]?.message, true);
+});
+
 test("bashPosts reads a script with a part the outer shell fills in as one it can't read, and reads others as scripts", () => {
   for (const command of [
     `bash -c "$X"`,

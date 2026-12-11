@@ -22,20 +22,25 @@ export interface SimpleCommand {
   expands?: true;
   // For each word, whether the shell reads it as a glob or a brace expansion (see pattern), when any word is one.
   patterns?: Pattern[];
+  // Shell syntax the parser doesn't read, as written, such as a reserved word where it reads none or a case statement
+  // it can't read to its end. Which commands run there isn't known.
+  unread?: string;
 }
 
 // A word with a brace expansion is "brace", whatever else it has; one with only a glob is "glob".
 export type Pattern = false | "glob" | "brace";
 
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
-// backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped.
+// backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped. The commands
+// of a case statement's items and of a function's body are read where they're written, as commands of their own.
 export function parseShell(source: string): SimpleCommand[] {
-  return new Parser(source).list(false).map(({ words, stdin, writes, expands, patterns }) => ({
+  return new Parser(source).list("end").map(({ words, stdin, writes, expands, patterns, unread }) => ({
     words,
     ...(stdin ? { stdin } : {}),
     ...(writes ? { writes } : {}),
     ...(expands ? { expands } : {}),
     ...(patterns.some(Boolean) ? { patterns } : {}),
+    ...(unread !== undefined ? { unread } : {}),
   }));
 }
 
@@ -106,7 +111,12 @@ const META = new Set([" ", "\t", "\n", ";", "&", "|", "<", ">", "(", ")"]);
 // bash's time keyword isn't among them: it takes an option, -p, so it's read as the time wrapper.
 export const LEADING_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{"]);
 const CLOSING_KEYWORDS = new Set(["fi", "done", "esac", "}"]);
+// Reserved words of bash or zsh that start a form the parser doesn't read, as a command's first word.
+const UNREAD_KEYWORDS = new Set(["coproc", "repeat", "foreach", "always", "function"]);
 const REDIRECT = /^(\d*)(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)/;
+// What a list reads to: the end of the text, the ) that closes a $( or (, or the end of a case item's commands, at
+// ;;, ;&, ;;& or ;| or before the esac (or, in zsh's case x { … }, the }) that closes the statement.
+type ListEnd = "end" | ")" | "case" | "brace case";
 
 interface Draft {
   words: string[];
@@ -116,6 +126,27 @@ interface Draft {
   // Beside words, whether each is a glob or a brace expansion.
   patterns: Pattern[];
   pipedFrom?: Draft;
+  unread?: string;
+  // The index of the first unquoted ]] among words, which ends a [[ test.
+  testEnd?: number;
+}
+
+// Text the parser doesn't read, as shown in a refusal: its first line, cut short.
+function brief(text: string): string {
+  const line = text.trim().split("\n")[0]!;
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
+// Why a command, past its leading keywords, starts a form the parser doesn't read, as the words that show it; or
+// undefined when it reads it. A for or select loop's own line (for NAME, for NAME in WORDS, or for ((…)), whose
+// parentheses are skipped) names no command; a test's [[ … ]] ends the command.
+function unreadForm(words: string[], testEnd: number | undefined): string | undefined {
+  const [first] = words;
+  if (first === undefined) return undefined;
+  if (CLOSING_KEYWORDS.has(first) || UNREAD_KEYWORDS.has(first)) return words.slice(0, 3).join(" ");
+  if ((first === "for" || first === "select") && words.length > 2 && words[2] !== "in") return words.slice(0, 3).join(" ");
+  if (first === "[[" && testEnd !== undefined && testEnd < words.length - 1) return words.slice(testEnd, testEnd + 2).join(" ");
+  return undefined;
 }
 
 interface Heredoc {
@@ -138,24 +169,57 @@ class Parser {
     this.s = source;
   }
 
-  // Commands up to the end, or up to the ")" that closes a $( or ( when `nested`.
-  list(nested: boolean): Draft[] {
+  // Commands up to where `end` says.
+  list(end: ListEnd): Draft[] {
     const s = this.s;
     const out: Draft[] = [];
     let current: Draft = { words: [], patterns: [] };
+    // The words before the command's own: leading keywords, and a function's header before its body's {, as in
+    // function NAME { or zsh's function { …, which runs its body at once.
+    const keywords = () => {
+      const words = current.words;
+      let k = 0;
+      for (;;) {
+        while (k < words.length && LEADING_KEYWORDS.has(words[k]!)) k++;
+        if (words[k] !== "function") return k;
+        if (words[k + 1] === "{") k += 1;
+        else if (words[k + 2] === "{") k += 3;
+        else return k;
+      }
+    };
     const finish = () => {
       out.push(...this.substituted.splice(0));
       const { words, patterns } = current;
-      while (words.length > 0 && LEADING_KEYWORDS.has(words[0]!)) {
-        words.shift();
-        patterns.shift();
-      }
+      let dropped = 0;
+      const drop = (n: number) => {
+        words.splice(0, n);
+        patterns.splice(0, n);
+        dropped += n;
+      };
+      drop(keywords());
+      // A function's header, function NAME, on a line of its own: its body follows.
+      if (words[0] === "function" && words.length === 2) drop(2);
       if (words.every((w) => CLOSING_KEYWORDS.has(w))) words.length = patterns.length = 0;
+      const testEnd = current.testEnd === undefined ? undefined : current.testEnd - dropped;
+      const form = current.unread ?? unreadForm(words, testEnd);
+      if (form !== undefined) current.unread = form;
       if (words.length > 0 || current.stdin) out.push(current);
       current = { words: [], patterns: [] };
     };
+    // In zsh's case x { … }, the { of a group in an item's commands, which a } closes before the statement's.
+    let groups = 0;
     while (this.i < s.length) {
       const c = s[this.i]!;
+      // A case item's commands end before the esac, or zsh's }, that closes the statement, after a command or the
+      // keyword that closes one.
+      if (
+        (end === "case" || end === "brace case") &&
+        current.words.slice(keywords()).every((w) => CLOSING_KEYWORDS.has(w)) &&
+        (end === "case" ? /^esac(?=[\s;&|()<>]|$)/ : /^\}(?=[\s;&|()<>]|$)/).test(s.slice(this.i, this.i + 5)) &&
+        !(end === "brace case" && groups > 0)
+      ) {
+        break;
+      }
       if (c === " " || c === "\t") {
         this.i++;
       } else if (c === "\\" && s[this.i + 1] === "\n") {
@@ -167,17 +231,26 @@ class Parser {
       } else if (c === "#") {
         while (this.i < s.length && s[this.i] !== "\n") this.i++;
       } else if (c === ")") {
-        if (nested) break;
+        if (end !== "end") break;
         this.i++;
       } else if (c === "(") {
+        const k = keywords();
+        const own = current.words.slice(k);
         if (s.startsWith("((", this.i)) {
           this.skipParens();
-        } else if (current.words.length === 0) {
+        } else if (own.length === 0 || (own.length === 1 && own[0] === "time")) {
           this.i++;
-          const inner = this.list(true);
+          const inner = this.list(")");
           this.i++;
           out.push(...inner);
+        } else if (this.definition() && (own.length === 1 || (own.length === 2 && own[0] === "function"))) {
+          // A function's header, NAME () or function NAME (): its body, which follows, is read as commands.
+          current.words.length = current.patterns.length = k;
+          this.i = s.indexOf(")", this.i) + 1;
         } else {
+          // Parentheses inside a [[ test group its terms. Anywhere else after a word, they start a form the parser
+          // doesn't read, such as zsh's for NAME (WORDS) or coproc NAME ( … ).
+          if (own[0] !== "[[") current.unread ??= `${own.join(" ")} (`;
           this.i++;
         }
       } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
@@ -187,17 +260,25 @@ class Parser {
       } else if (REDIRECT.test(s.slice(this.i, this.i + 8))) {
         this.redirect(current);
       } else if (c === ";" || c === "&" || c === "|") {
-        const op = /^(&&|\|\||;;|\|&|[;&|])/.exec(s.slice(this.i, this.i + 2))![0];
+        const op = /^(;;&|;;|;&|;\||&&|\|\||\|&|[;&|])/.exec(s.slice(this.i, this.i + 3))![0];
         this.i += op.length;
         finish();
+        if ((end === "case" || end === "brace case") && [";;&", ";;", ";&", ";|"].includes(op)) break;
         const last = out[out.length - 1];
         if ((op === "|" || op === "|&") && last) current.pipedFrom = last;
       } else {
+        const at = this.i;
+        const position = keywords() === current.words.length;
         const word = this.word();
         // {name} written against a redirection has the shell open a new descriptor and name it, as in {fd}<<<'…'.
         if (!word.quoted && /^\{[A-Za-z_]\w*\}$/.test(word.text) && /^(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/.test(s.slice(this.i, this.i + 3))) {
           this.redirect(current, true);
+        } else if (position && !word.quoted && word.text === "case") {
+          out.push(...this.caseStatement(at));
         } else {
+          if (position && !word.quoted && word.text === "{") groups++;
+          if (position && !word.quoted && word.text === "}" && groups > 0) groups--;
+          if (!word.quoted && word.text === "]]") current.testEnd ??= current.words.length;
           current.words.push(word.text);
           current.patterns.push(word.pattern);
           // A lone { opens a group.
@@ -212,6 +293,71 @@ class Parser {
       draft.stdin = { text: output(from) ?? unknown(`the output of ${from.words.join(" ")}`) };
     }
     return out;
+  }
+
+  // Whether the text from a ( is (), with blanks between, as a function's header has it.
+  private definition(): boolean {
+    return /^\([ \t]*\)/.test(this.s.slice(this.i, this.i + 64));
+  }
+
+  // Blanks, and when `lines`, newlines (with the heredocs they end) and comments too.
+  private blanks(lines: boolean) {
+    const s = this.s;
+    while (this.i < s.length) {
+      const c = s[this.i]!;
+      if (c === " " || c === "\t") this.i++;
+      else if (c === "\\" && s[this.i + 1] === "\n") this.i += 2;
+      else if (lines && c === "\n") {
+        this.i++;
+        this.heredocs();
+      } else if (lines && c === "#") {
+        while (this.i < s.length && s[this.i] !== "\n") this.i++;
+      } else break;
+    }
+  }
+
+  // A case statement, from past its word `case` (which starts at `at`): the commands of its items, each read where
+  // it's written, with the patterns dropped and any substitution in them or the subject kept. One it can't read to
+  // its end, as with no `in`, a pattern with no ) or no esac, is marked unread.
+  private caseStatement(at: number): Draft[] {
+    const s = this.s;
+    const out: Draft[] = [];
+    const unread = () => {
+      out.push({ words: [], patterns: [], unread: brief(s.slice(at)) });
+      return out;
+    };
+    this.blanks(false);
+    // The subject.
+    this.word();
+    this.blanks(true);
+    const opener = this.word();
+    // zsh also takes case WORD { … }.
+    if (opener.quoted || (opener.text !== "in" && opener.text !== "{")) return unread();
+    const brace = opener.text === "{";
+    for (;;) {
+      this.blanks(true);
+      if ((brace ? /^\}(?=[\s;&|()<>]|$)/ : /^esac(?=[\s;&|()<>]|$)/).test(s.slice(this.i, this.i + 5))) {
+        this.i += brace ? 1 : 4;
+        return out;
+      }
+      if (s[this.i] === "(") {
+        this.i++;
+        this.blanks(false);
+      }
+      for (;;) {
+        const pattern = this.word();
+        this.blanks(false);
+        if (pattern.text === "" && !pattern.quoted) return unread();
+        if (s[this.i] === ")") break;
+        if (s[this.i] !== "|") return unread();
+        this.i++;
+        this.blanks(false);
+      }
+      this.i++;
+      // The item's commands. Where they stop at the end of the text, or at a ) the statement doesn't close, no
+      // pattern follows, so the statement is marked unread.
+      out.push(...this.list(brace ? "brace case" : "case"));
+    }
   }
 
   // A redirection, with any file descriptor in front of it, as in 2>&1, or a {name} that has the shell open a new
@@ -283,8 +429,20 @@ class Parser {
     let expands = false;
     // Whether the word's first character, past empty quotes such as "", is an unquoted =.
     let equals = false;
+    // Whether the word has parentheses straight after text, which zsh reads as a glob's group and bash's extglob as
+    // a pattern, as in gi(t) or @(git).
+    let grouped = false;
     while (this.i < s.length) {
       const c = s[this.i]!;
+      // Not an array assignment's NAME=(, nor the () of a function's header.
+      if (c === "(" && (text !== "" || quoted) && !(bare === text && ARRAY.test(text)) && !this.definition()) {
+        const start = this.i;
+        this.skipParens();
+        text += s.slice(start, this.i);
+        bare += s.slice(start, this.i);
+        grouped = true;
+        continue;
+      }
       if (META.has(c)) break;
       if (c === "\\") {
         const next = s[this.i + 1];
@@ -321,7 +479,7 @@ class Parser {
     if (s[this.i] === "(" && bare === text && ARRAY.test(text)) {
       return { text: text + this.array(), quoted, expands, pattern: false };
     }
-    const isPattern = pattern(text, bare);
+    const isPattern = pattern(text, bare) || (grouped ? "glob" : false);
     // See equalsName. A lone = is left as it is.
     if (equals && text.length > 1) text = unknown(text);
     return { text, quoted, expands, pattern: isPattern };
@@ -399,7 +557,7 @@ class Parser {
     }
     if (next === "(") {
       this.i += 2;
-      const inner = this.inner(() => this.list(true));
+      const inner = this.inner(() => this.list(")"));
       if (s[this.i] === ")") this.i++;
       const text = inner.length === 1 ? output(inner[0]!) : undefined;
       return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
@@ -436,14 +594,14 @@ class Parser {
       source += s[this.i] ?? "";
     }
     this.i++;
-    this.inner(() => new Parser(source).list(false));
+    this.inner(() => new Parser(source).list("end"));
     return unknown(s.slice(start, this.i));
   }
 
   private processSubstitution(): string {
     const start = this.i;
     this.i += 2;
-    this.inner(() => this.list(true));
+    this.inner(() => this.list(")"));
     this.i++;
     return unknown(this.s.slice(start, this.i));
   }

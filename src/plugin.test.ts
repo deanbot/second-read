@@ -249,6 +249,54 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   assert.equal(hook(bash(`bash -c 'echo $X'`)).denied, false);
 });
 
+test("the hook checks the commands in case items and function bodies, and refuses shell syntax it doesn't read", () => {
+  for (const command of [
+    `case "$1" in\n  a|b) echo a ;;\n  *) git commit -m "${LEAKY}" ;;\nesac`,
+    `case x { a) git commit -m "${LEAKY}";; }`,
+    `echo $(case x in a) git commit -m "${LEAKY}";; esac)`,
+    `(case x in a) git commit -m "${LEAKY}";; esac)`,
+    `case x in a) case y in b) git commit -m "${LEAKY}";; esac;; esac`,
+    `f() { case x in a) git commit -m "${LEAKY}";; esac; }; f`,
+    `function f { (git commit -m "${LEAKY}"); }`,
+    `for f in *.ts; do case "$f" in *.ts) git commit -m "${LEAKY}";; esac; done`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
+  }
+  for (const [command, form] of [
+    [`case x in a) git commit -m M`, `case x in a) git commit -m M`],
+    [`coproc git commit -m "${CLEAN}"`, "coproc git commit"],
+    [`repeat 3 git commit -m "${CLEAN}"`, "repeat 3 git"],
+    [`for x (a b) git commit -m "${CLEAN}"`, "for x ("],
+    [`if [[ -n x ]] git commit -m "${CLEAN}"`, "]] git"],
+    [`{ :; } always { git commit -m "${CLEAN}"; }`, "} always {"],
+  ] as const) {
+    const reason = hook(bash(command)).reason;
+    assert.ok(reason.includes(`it can't read the shell syntax at \`${form}\``), command);
+    assert.match(reason, /Nothing was posted; write the commands out another way, and try again\./, command);
+  }
+  // A long one is shown cut short, at its first line.
+  const long = hook(bash(`case x in a) git commit -m "${CLEAN}"\nb) c;; esac`)).reason;
+  assert.match(long, /the shell syntax at `case x in a\) git commit -m "Moves the cache to the config fo…`/);
+  for (const [command, word] of [
+    [`/bin/gi(t) commit -m "${CLEAN}"`, "/bin/gi(t)"],
+    [`sudo @(git) commit -m "${CLEAN}"`, "@(git)"],
+    [`sudo /bin/gi(t) commit -m "${CLEAN}"`, "/bin/gi(t)"],
+  ] as const) {
+    assert.ok(hook(bash(command)).reason.includes(`the command name \`${word}\` is filled in by the shell`), command);
+  }
+  assert.ok(hook(bash(`git commit -m M(x)`)).reason.includes("the word `M(x)` is filled in by the shell"));
+  // Everyday loops, tests and cases read as before.
+  for (const command of [
+    `for f in src/*.ts; do git add "$f"; done; git commit -m "${CLEAN}"`,
+    `while read -r l; do echo "$l"; done < <(git log --oneline -3)`,
+    `if [ -f x ]; then git commit -m "${CLEAN}"; fi`,
+    `case "$1" in a) git commit -m "${CLEAN}";; esac`,
+    `select x in a b; do echo "$x"; break; done`,
+  ]) {
+    assert.equal(hook(bash(command)).denied, false, command);
+  }
+});
+
 test("a commit or tag message in a local-only repository with second-read's pre-push is left for the push", () => {
   const local = join(scratch, "local-repo");
   assert.equal(spawnSync("git", ["init", "-q", local], { env }).status, 0);
@@ -309,6 +357,8 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `BASH_ENV=../public/env.sh bash -c 'git commit -m "${LEAKY}"'`,
     `env ENV=../public/env.sh sh -i -c 'git commit -m "${LEAKY}"'`,
     `export ZDOTDIR=../public; zsh -c 'git commit -m "${LEAKY}"'`,
+    `export BASH_ENV+=../public/env.sh; bash -c 'git commit -m "${LEAKY}"'`,
+    `declare -x ZDOTDIR+=../public; zsh -c 'git commit -m "${LEAKY}"'`,
     `exec -l bash -c 'git commit -m "${LEAKY}"'`,
     `exec -a -bash bash -c 'git commit -m "${LEAKY}"'`,
     `env -a -bash bash -c 'git commit -m "${LEAKY}"'`,

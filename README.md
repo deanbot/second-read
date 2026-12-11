@@ -325,7 +325,13 @@ subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), anywhere in a c
 src/*.ts`), or, for a brace expansion, anywhere in a `git` or `gh` call (`gh pr comment 1 {--body,x}`). A glob among
 another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped (`'gi?'`, `gi\?`), a word is read
 as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array assignment, as in
-`files=(src/*.ts)`, aren't a command. A command line is read by bash's syntax, plus two zsh forms. A word that starts
+`files=(src/*.ts)`, aren't a command. A word with parentheses straight after its text, as in `/bin/gi(t)` or
+`@(git)`, is a pattern in zsh and in bash's `extglob`, so it's read as a glob too. The commands in each item of a
+`case` statement (zsh's `case x { … }` and `;|` included) and in a function's body (`f() { … }`, `function f { … }`)
+are read where they're written. A `case` it can't read to its end, and a form it doesn't read, such as `coproc`,
+zsh's `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses, or a command straight
+after a `[[ … ]]` test, is denied as syntax it can't read; write the commands out another way. A command line is read
+by bash's syntax, plus the zsh forms above and two more. A word that starts
 with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path, is text
 the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands
 are read and its file's text isn't known, so a shell given one as its script is denied as one it can't find. A script

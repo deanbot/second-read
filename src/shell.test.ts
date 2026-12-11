@@ -110,13 +110,157 @@ test("parseShell reads an array assignment as one word, and keeps the commands o
   assert.deepEqual(words(`x+=(a*) y`), [["x+=(a*)", "y"]]);
   assert.deepEqual(words(`x=($(gh pr view 1) b); z`), [["gh", "pr", "view", "1"], [`x=(${UNKNOWN}$(gh pr view 1)${UNKNOWN_END} b)`], ["z"]]);
   // zsh's glob qualifiers nest inside, and the array ends at its own ), inside a subshell too.
-  assert.deepEqual(words(`(x=(*(.)); y)`), [["x=(* ( . ))"], ["y"]]);
-  // Quoted, or with a space before the (, it isn't an array.
-  assert.deepEqual(words(`"x"=(a)`), [["x=", "a"]]);
+  assert.deepEqual(words(`(x=(*(.)); y)`), [["x=(*(.))"], ["y"]]);
+  assert.deepEqual(words(`x=(a (b) c); y`), [["x=(a ( b ) c)"], ["y"]]);
+  // Quoted, it isn't an array, but a word with parentheses after its text.
+  assert.deepEqual(parseShell(`"x"=(a) b`), [{ words: ["x=(a)", "b"], patterns: ["glob", false] }]);
   // A process substitution's commands are kept too.
   for (const sub of [`<(gh pr view 1)`, `>(gh pr view 1)`, `=(gh pr view 1)`]) {
     assert.deepEqual(words(`x=(a ${sub})`), [["gh", "pr", "view", "1"], [`x=(a ${UNKNOWN}${sub}${UNKNOWN_END})`]], sub);
   }
+});
+
+test("parseShell reads the commands of each case item as commands, and marks a case it can't read to its end", () => {
+  const unread = (source: string) => parseShell(source).filter((c) => c.unread !== undefined).map((c) => c.unread);
+  assert.deepEqual(words(`case x in *) git commit -m M;; esac`), [["git", "commit", "-m", "M"]]);
+  // Several patterns, a leading (, items over several lines, and a last item with no ;;.
+  assert.deepEqual(words(`case "$1" in\n  a|b) echo a ;;\n  (c)\n    git commit -m M\n    ;;\n  *) true\nesac\nnext`), [
+    ["echo", "a"],
+    ["git", "commit", "-m", "M"],
+    ["true"],
+    ["next"],
+  ]);
+  // Every way an item ends, bash's and zsh's, and zsh's case x { … }, with a group in an item.
+  assert.deepEqual(words(`case x in a) b;& c) d;;& e) f;| g) h;; esac`), [["b"], ["d"], ["f"], ["h"]]);
+  assert.deepEqual(words(`case x { a) { b; } ;; c) d;; }; e`), [["b"], ["d"], ["e"]]);
+  assert.deepEqual(unread(`case x { a) { b; } ;; c) d;; }; e`), []);
+  assert.deepEqual(parseShell(`case x { a) { b; } }; e`), [{ words: ["b"] }, { words: ["e"] }]);
+  // esac as a command's word, and a comment between items.
+  assert.deepEqual(words(`case x in a) echo esac;; esac`), [["echo", "esac"]]);
+  assert.deepEqual(parseShell(`case x in # c\n a) b;; # d\nesac`), [{ words: ["b"] }]);
+  // A pattern's ) doesn't close the substitution or subshell the statement is in, and | in a pattern is no pipe.
+  assert.deepEqual(words(`echo $(case x in a|b) git commit -m M;; esac) y`)[0], ["git", "commit", "-m", "M"]);
+  assert.deepEqual(words(`(case x in a) b;; esac); c`), [["b"], ["c"]]);
+  // Substitutions in the subject and the patterns run, and are read.
+  assert.deepEqual(words(`case $(s) in $(p)|@(q|r)) b;; esac`), [["s"], ["p"], ["b"]]);
+  // Nested in another case, in a function's body, and in a loop, as agents write it.
+  assert.deepEqual(words(`case x in a) case y in b) c;; esac;; d) e;; esac`), [["c"], ["e"]]);
+  assert.deepEqual(words(`f() { case x in a) b;; esac; }`), [["b"]]);
+  assert.deepEqual(words(`for f in *.ts; do case "$f" in *.test.ts) continue;; *) echo "$f";; esac; done`), [
+    ["for", "f", "in", "*.ts"],
+    ["continue"],
+    ["echo", `${UNKNOWN}$f${UNKNOWN_END}`],
+  ]);
+  // A heredoc in an item.
+  assert.deepEqual(parseShell(`case x in a) cat <<EOF;;\nbody\nEOF\nb) c;; esac`).map((c) => c.stdin), [{ text: "body\n" }, undefined]);
+  // The word case anywhere but first is a word.
+  assert.deepEqual(words(`echo case a) b`), [["echo", "case", "a", "b"]]);
+  assert.deepEqual(unread(`echo case a) b`), []);
+  for (const source of [
+    `case x in a) b`,
+    `case x in a) b;;`,
+    `case x a) b;; esac`,
+    `case x in a b;; esac`,
+    `case x in a bc) d;; esac`,
+    `case x on a) b;; esac`,
+    `case x in a) b ) c;; esac`,
+    `case`,
+    `case x in a) b;; esac;; esac`.slice(0, 18),
+    `echo $(case x in a) b)`,
+  ]) {
+    assert.deepEqual(unread(source).length, 1, source);
+  }
+  assert.deepEqual(unread(`case x in a) git commit -m M`), ["case x in a) git commit -m M"]);
+});
+
+test("parseShell reads a function's body as commands, past its header", () => {
+  for (const source of [
+    `f() { git commit -m M; }`,
+    `f () { git commit -m M; }`,
+    `f( ) { git commit -m M; }`,
+    `function f { git commit -m M; }`,
+    `function f() { git commit -m M; }`,
+    `function f\n{\n  git commit -m M\n}`,
+    `f()\n{\n  git commit -m M\n}`,
+    `f() ( git commit -m M )`,
+    `function { git commit -m M; }`,
+    `() { git commit -m M; }`,
+  ]) {
+    assert.deepEqual(parseShell(source), [{ words: ["git", "commit", "-m", "M"] }], source);
+  }
+  assert.deepEqual(words(`if :; then f() { git commit -m M; }; fi`), [[":"], ["git", "commit", "-m", "M"]]);
+  // A body's first command is in command position, past function NAME { or function {.
+  for (const source of [`function f { (a); }`, `function { (a); }`, `function f { case x in y) a;; esac; }`]) {
+    assert.deepEqual(parseShell(source), [{ words: ["a"] }], source);
+  }
+  // A call of the function is a command of its own.
+  assert.deepEqual(words(`f() { a; }; f x`), [["a"], ["f", "x"]]);
+});
+
+test("parseShell reads a word with parentheses straight after its text as one glob", () => {
+  const read = (source: string) => parseShell(source).map(({ words, patterns }) => ({ words, patterns }));
+  assert.deepEqual(read(`/bin/gi(t) commit`), [{ words: ["/bin/gi(t)", "commit"], patterns: ["glob", false] }]);
+  for (const [source, word] of [
+    [`"/bin/gi"(t) x`, "/bin/gi(t)"],
+    [`@(git) x`, "@(git)"],
+    [`!(x) x`, "!(x)"],
+    [`gi(t|x)y x`, "gi(t|x)y"],
+    [`gi((t)) x`, "gi((t))"],
+    [`""(git) x`, "(git)"],
+  ] as const) {
+    assert.deepEqual(read(source), [{ words: [word, "x"], patterns: ["glob", false] }], source);
+  }
+  assert.deepEqual(read(`x a(b) c`), [{ words: ["x", "a(b)", "c"], patterns: [false, "glob", false] }]);
+  // Quoted or escaped parentheses, a subshell, a ( after a blank and $(…) are read as before.
+  assert.deepEqual(words(`x 'a(b)' a\\(b\\) "(" $(y)z`), [["y"], ["x", "a(b)", "a(b)", "(", `${UNKNOWN}$(y)${UNKNOWN_END}z`]]);
+  assert.deepEqual(parseShell(`x 'a(b)'`)[0]?.patterns, undefined);
+  assert.deepEqual(words(`(a) && b`), [["a"], ["b"]]);
+});
+
+test("parseShell marks a reserved word in a place where it reads none, and reads everyday loops and tests as before", () => {
+  const unread = (source: string) => parseShell(source).find((c) => c.unread !== undefined)?.unread;
+  for (const [source, form] of [
+    [`coproc git commit -m M`, "coproc git commit"],
+    [`coproc N { git commit -m M; }`, "coproc N {"],
+    [`coproc N ( git commit -m M )`, "coproc N ("],
+    [`repeat 3 git commit -m M`, "repeat 3 git"],
+    [`foreach x (a b) git commit -m M; end`, "foreach x ("],
+    [`foreach x in a b; git commit -m M; end`, "foreach x in"],
+    [`{ a; } always { git commit -m M; }`, "} always {"],
+    [`function f g { git commit -m M; }`, "function f g"],
+    [`function`, "function"],
+    [`for x (a b) git commit -m M`, "for x ("],
+    [`select x (a b) git commit -m M`, "select x ("],
+    [`for ((i = 0; i < 1; i++)) git commit -m M`, "for git commit"],
+    [`if [[ -n x ]] git commit -m M`, "]] git"],
+    [`if [[ -n x ]] git commit -m ]]`, "]] git"],
+    [`while [[ -n x ]] { git commit -m M; }`, "]] {"],
+    [`done git commit -m M`, "done git commit"],
+    [`a b () { c; }`, "a b ("],
+  ] as const) {
+    assert.equal(unread(source), form, source);
+  }
+  for (const source of [
+    `for f in *.ts; do git add "$f"; done`,
+    `for f in a b\ndo\n  echo "$f"\ndone`,
+    `for f; do echo "$f"; done`,
+    `for ((i = 0; i < 3; i++)); do echo $i; done`,
+    `while read -r l; do echo "$l"; done < <(git log)`,
+    `until false; do break; done`,
+    `if [ -f x ]; then echo y; elif [[ -d z ]]; then echo z; else echo n; fi`,
+    `[[ $x =~ ^(a|b)$ ]] && echo y`,
+    `[[ x == "]]" ]] && echo y`,
+    `[[ ( -n x ) ]] || echo y`,
+    `select x in a b; do echo "$x"; break; done`,
+    `if (cd x && git status); then echo y; fi`,
+    `time (git status)`,
+    `! (git status)`,
+    `{ a; } > out; b`,
+    `{ a; } && b`,
+  ]) {
+    assert.equal(unread(source), undefined, source);
+  }
+  assert.deepEqual(words(`if (cd x && git status); then echo y; fi`), [["cd", "x"], ["git", "status"], ["echo", "y"]]);
 });
 
 test("parseShell keeps going past text it can't finish, so nothing is skipped", () => {

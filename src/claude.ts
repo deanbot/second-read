@@ -30,6 +30,8 @@ export interface Post {
   unreadName?: string;
   // For a git or gh call with a word that the shell fills in from a glob or brace expansion, that word as written.
   unreadWord?: string;
+  // For shell syntax the parser doesn't read, such as a case statement it can't read to its end, that text as written.
+  unreadSyntax?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
   unreadScript?: string;
   // For a shell that reads its script from input the parser doesn't know, the shell as written.
@@ -65,6 +67,11 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
+    if (command.unread !== undefined) {
+      const syntax = shown(command.unread);
+      posts.push({ where: "this command", kind: "commit", text: unknown(syntax), cwd: dir, unreadSyntax: syntax });
+      continue;
+    }
     const out = { patterns: [] as Pattern[] };
     const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
     const name = commandName(words[0] ?? "");
