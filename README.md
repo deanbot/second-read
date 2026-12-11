@@ -325,11 +325,25 @@ subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), anywhere in a c
 src/*.ts`), or, for a brace expansion, anywhere in a `git` or `gh` call (`gh pr comment 1 {--body,x}`). A glob among
 another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped (`'gi?'`, `gi\?`), a word is read
 as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array assignment, as in
-`files=(src/*.ts)`, aren't a command. A command line is read by bash's syntax, plus two zsh forms. A word that starts
-with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path, is text
-the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands
-are read and its file's text isn't known, so a shell given one as its script is denied as one it can't find. A script
-for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
+`files=(src/*.ts)`, aren't a command. A word with parentheses straight after its text, as in `/bin/gi(t)` or
+`@(git)`, is a pattern in zsh and in bash's `extglob`, so it's read as a glob too. The commands in each item of a
+`case` statement (zsh's `case x { … }` and `;|` included) and in a function's body (`f() { … }`, `function f { … }`)
+are read where they're written, and so are those of a `$(…)` inside `${…}`, `$((…))` or `((…))`. A `cd` in a
+function's body, a case item or a `{ … }` group holds to its end, and after it the folder counts as one that isn't
+known: a file named by a relative path there can't be read beforehand, so give its full path, and no repository's
+`.second-read.toml` applies to a post made there until a `cd` to a full path. A `cd` in a subshell or a `$(…)` leaves
+the folder after it as it was. What a pipe or a redirection gives a compound command, and what one gives the next
+command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it can't read;
+write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
+`repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or with no `;` before its `do`, a
+command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob qualifiers (`*(e:…:)`), a `((…))`
+with a quote in it or whose closing parentheses aren't together, and a subshell, a substitution or a `${…}` that never
+closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the zsh forms above and
+two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a
+command's full path, is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is
+read as `<(…)`: its commands are read and its file's text isn't known, so a shell given one as its script is denied as
+one it can't find.
+A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
 `bash -c "echo $X"`, is denied the same way, since that part becomes script text; single-quote the script so the
 outer shell leaves it alone, or run its commands directly. A shell's options are read before its `-c` script, as in
 `bash -lc '…'` or `zsh -oerrexit -c '…'`, each as that shell's own documentation gives them: bash (3.2 and 5.x),

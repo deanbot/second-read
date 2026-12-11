@@ -160,11 +160,12 @@ interface ChosenFile {
   clear: string;
 }
 
-// Your config and the repository's allowlist, from the repository at `cwd`: the one being posted to. A config file
-// named on purpose that's missing is a mistake, so the check fails rather than go on without your terms.
+// Your config and the repository's allowlist, from the repository at `cwd`: the one being posted to. With null, for a
+// post whose folder isn't known, it's your config alone. A config file named on purpose that's missing is a mistake,
+// so the check fails rather than go on without your terms.
 function loadRules(
   io: Io,
-  cwd = io.cwd,
+  cwd: string | null = io.cwd,
   userFile?: ChosenFile,
 ): { identity: Identity; rules: Rules; exemptFiles: string[]; checkLocalCommits: boolean } {
   const identity = io.identity();
@@ -175,7 +176,7 @@ function loadRules(
     );
   }
   const user = loadUserConfig(userFile?.path ?? defaultUserFile(io));
-  const repoPath = findRepoConfig(cwd);
+  const repoPath = cwd === null ? undefined : findRepoConfig(cwd);
   const repo = repoPath === undefined ? undefined : loadRepoConfig(repoPath, user.terms);
   return {
     identity,
@@ -729,6 +730,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `write a script file's path out or cd to its folder first, or run its commands directly, and try again.\n`
     );
   }
+  const syntax = posts.find((p) => p.unreadSyntax !== undefined)?.unreadSyntax;
+  if (syntax !== undefined) {
+    return (
+      `second-read: it can't read the shell syntax at \`${syntax}\`, so it can't tell which commands run or what ` +
+      `they post.\nNothing was posted; write the commands out another way, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (
@@ -766,11 +774,12 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `Nothing was posted; write the text out in the command, or in a file passed by its path, and try again.\n`
     );
   }
-  const rules = new Map<string, ReturnType<typeof loadRules>>();
+  const rules = new Map<string | null, ReturnType<typeof loadRules>>();
   const sections = posts
     .map((post) => {
-      if (!rules.has(post.cwd)) rules.set(post.cwd, loadRules(io, post.cwd, userFile));
-      const { identity, rules: merged, exemptFiles } = rules.get(post.cwd)!;
+      const folder = post.unsure ? null : post.cwd;
+      if (!rules.has(folder)) rules.set(folder, loadRules(io, folder, userFile));
+      const { identity, rules: merged, exemptFiles } = rules.get(folder)!;
       const exempt = post.file !== undefined && exemptMatcher(exemptFiles)(post.file);
       const options = { identity, rules: merged, kind: post.kind };
       const { where, text } = post;
