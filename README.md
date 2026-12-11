@@ -317,7 +317,11 @@ as the next word. bash's `time` may also time a `{ … }` group or a `!` pipelin
 or `watch` runs through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in
 front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
-`"$TOOLS"/git`, is read as that command. A command line is read by bash's syntax, plus two zsh forms. A word that
+`"$TOOLS"/git`, is read as that command. A command's name with an unquoted glob or brace expansion anywhere in it
+(`/bin/gi?`, `gi[t]`, `{git,x}`) is denied the same way, since the shell fills it in from the files it finds; so is
+a wrapper's own name or a `busybox` or `toybox` command's name written so, and a glob or brace expansion among a
+wrapper's options or words before its command (`sudo -u a* …`, `timeout 3* …`). Quoted or escaped (`'gi?'`, `gi\?`), the name is read as written;
+`[`, `[[` and a lone `{` aren't patterns. A command line is read by bash's syntax, plus two zsh forms. A word that
 starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path,
 is text the shell fills in, and as a
 command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands are read and its file's text

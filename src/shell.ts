@@ -20,17 +20,35 @@ export interface SimpleCommand {
   writes?: Write[];
   // Whether a word has an unquoted *, ?, [ or {, which a glob or brace expansion may turn into several words.
   expands?: true;
+  // For each word, whether the shell reads it as a glob or a brace expansion (see pattern), when any word is one.
+  patterns?: boolean[];
 }
 
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
 // backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped.
 export function parseShell(source: string): SimpleCommand[] {
-  return new Parser(source).list(false).map(({ words, stdin, writes, expands }) => ({
+  return new Parser(source).list(false).map(({ words, stdin, writes, expands, patterns }) => ({
     words,
     ...(stdin ? { stdin } : {}),
     ...(writes ? { writes } : {}),
     ...(expands ? { expands } : {}),
+    ...(patterns.some(Boolean) ? { patterns } : {}),
   }));
+}
+
+// Whether a word is a glob or a brace expansion, from `bare`: the word with each character the shell takes as written
+// (quoted, escaped, or filled in) replaced by NUL. An unquoted * or ? always counts; an unquoted [ when a ] follows it
+// in the word; an unquoted { when a } follows it with a , or .. between them. So [, [[ and a lone { are left alone.
+function pattern(text: string, bare: string): boolean {
+  if (/[*?]/.test(bare)) return true;
+  for (let p = 0; p < bare.length; p++) {
+    if (bare[p] === "[" && text.indexOf("]", p + 1) > 0) return true;
+    if (bare[p] === "{") {
+      const close = text.indexOf("}", p + 1);
+      if (close > 0 && /,|\.\./.test(text.slice(p + 1, close))) return true;
+    }
+  }
+  return false;
 }
 
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
@@ -88,6 +106,8 @@ interface Draft {
   stdin?: Stdin;
   writes?: Write[];
   expands?: true;
+  // Beside words, whether each is a glob or a brace expansion.
+  patterns: boolean[];
   pipedFrom?: Draft;
 }
 
@@ -115,14 +135,17 @@ class Parser {
   list(nested: boolean): Draft[] {
     const s = this.s;
     const out: Draft[] = [];
-    let current: Draft = { words: [] };
+    let current: Draft = { words: [], patterns: [] };
     const finish = () => {
       out.push(...this.substituted.splice(0));
-      const words = current.words;
-      while (words.length > 0 && LEADING_KEYWORDS.has(words[0]!)) words.shift();
-      if (words.every((w) => CLOSING_KEYWORDS.has(w))) words.length = 0;
+      const { words, patterns } = current;
+      while (words.length > 0 && LEADING_KEYWORDS.has(words[0]!)) {
+        words.shift();
+        patterns.shift();
+      }
+      if (words.every((w) => CLOSING_KEYWORDS.has(w))) words.length = patterns.length = 0;
       if (words.length > 0 || current.stdin) out.push(current);
-      current = { words: [] };
+      current = { words: [], patterns: [] };
     };
     while (this.i < s.length) {
       const c = s[this.i]!;
@@ -153,6 +176,7 @@ class Parser {
       } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
         // zsh's =(…) is a process substitution too, one that gives a file in place of a pipe.
         current.words.push(this.processSubstitution());
+        current.patterns.push(false);
       } else if (REDIRECT.test(s.slice(this.i, this.i + 8))) {
         this.redirect(current);
       } else if (c === ";" || c === "&" || c === "|") {
@@ -168,6 +192,7 @@ class Parser {
           this.redirect(current, true);
         } else {
           current.words.push(word.text);
+          current.patterns.push(word.pattern);
           // A lone { opens a group.
           if (word.expands && word.text !== "{") current.expands = true;
         }
@@ -191,7 +216,7 @@ class Parser {
     this.i += m[0].length;
     while (this.s[this.i] === " " || this.s[this.i] === "\t") this.i++;
     const target = /^[<>=]\(/.test(this.s.slice(this.i, this.i + 2))
-      ? { text: this.processSubstitution(), quoted: false, expands: false }
+      ? { text: this.processSubstitution(), quoted: false, expands: false, pattern: false }
       : this.word();
     const input = fd === "" || fd === "0";
     if (op === "<<" || op === "<<-") {
@@ -238,9 +263,15 @@ class Parser {
     this.pending = [];
   }
 
-  word(): { text: string; quoted: boolean; expands: boolean } {
+  word(): { text: string; quoted: boolean; expands: boolean; pattern: boolean } {
     const s = this.s;
     let text = "";
+    // The text with each character the shell takes as written replaced by NUL, for pattern.
+    let bare = "";
+    const written = (part: string) => {
+      text += part;
+      bare += "\0".repeat(part.length);
+    };
     let quoted = false;
     let expands = false;
     // Whether the word's first character, past empty quotes such as "", is an unquoted =.
@@ -251,37 +282,39 @@ class Parser {
       if (c === "\\") {
         const next = s[this.i + 1];
         this.i += 2;
-        if (next !== undefined && next !== "\n") text += next;
+        if (next !== undefined && next !== "\n") written(next);
         quoted = true;
       } else if (c === "'") {
         const end = s.indexOf("'", this.i + 1);
         const stop = end < 0 ? s.length : end;
-        text += s.slice(this.i + 1, stop);
+        written(s.slice(this.i + 1, stop));
         this.i = stop + 1;
         quoted = true;
       } else if (c === '"') {
         this.i++;
-        text += this.doubleQuoted(false);
+        written(this.doubleQuoted(false));
         quoted = true;
       } else if (c === "$" && s[this.i + 1] === "'") {
-        text += this.ansiC();
+        written(this.ansiC());
         quoted = true;
       } else if (c === "$" && s[this.i + 1] === '"') {
         this.i++;
       } else if (c === "$") {
-        text += this.dollar();
+        written(this.dollar());
       } else if (c === "`") {
-        text += this.backtick();
+        written(this.backtick());
       } else {
         if ("*?[{".includes(c)) expands = true;
         if (c === "=" && text === "") equals = true;
         text += c;
+        bare += c;
         this.i++;
       }
     }
+    const isPattern = pattern(text, bare);
     // See equalsName. A lone = is left as it is.
     if (equals && text.length > 1) text = unknown(text);
-    return { text, quoted, expands };
+    return { text, quoted, expands, pattern: isPattern };
   }
 
   // The inside of "…", up to and past its closing quote. A heredoc's body reads the same way, to its end, with

@@ -85,6 +85,22 @@ test("parseShell marks what the shell fills in only when it runs", () => {
   assert.deepEqual(words(`echo $((1 + 2)) <(ls)`), [["ls"], ["echo", marked("$((1 + 2))"), marked("<(ls)")]]);
 });
 
+test("parseShell marks each word that is an unquoted glob or brace expansion, and leaves quoted ones as written", () => {
+  const patterns = (source: string) => parseShell(source).map((c) => c.patterns);
+  assert.deepEqual(patterns(`/bin/gi? a* b`), [[true, true, false]]);
+  assert.deepEqual(patterns(`x <(y) a*`), [undefined, [false, false, true]]);
+  for (const word of [`gi*`, `gi?`, `gi[t]`, `{git,x}`, `{a..b}`, `"$HOME"/bin/gi?`, `/b?n/git`, `gi[t"]"`]) {
+    assert.deepEqual(patterns(`${word} commit`), [[true, false]], word);
+  }
+  // Quoted, escaped or filled-in parts are taken as written, and a [ or { that opens nothing isn't a pattern.
+  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `gi{t}`, `{}`, `gi[`, `[`, `[[`, `\${x}`]) {
+    assert.deepEqual(patterns(`${word} commit`), [undefined], word);
+  }
+  // A lone { opens a group, which is dropped with the flag beside it.
+  assert.deepEqual(parseShell(`{ a* x; }`)[0], { words: ["a*", "x"], expands: true, patterns: [true, false] });
+  assert.deepEqual(parseShell(`if [ -f x ]; then y; fi`).map((c) => c.patterns), [undefined, undefined]);
+});
+
 test("parseShell keeps going past text it can't finish, so nothing is skipped", () => {
   assert.deepEqual(words(`gh pr comment 5 --body "never closed`), [["gh", "pr", "comment", "5", "--body", "never closed"]]);
   assert.deepEqual(parseShell(`git commit -F - <<EOF\nno end`)[0]?.stdin, { text: "no end\n" });

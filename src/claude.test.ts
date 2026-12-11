@@ -251,6 +251,48 @@ test("bashPosts reads a command whose name the shell fills in as one it can't re
   assert.deepEqual(texts(`"$HOME"/bin/tool --flag`), []);
 });
 
+test("bashPosts reads a command word that is a glob or brace expansion as a name the shell fills in", () => {
+  for (const [command, word] of [
+    [`/bin/gi? commit -m M`, "/bin/gi?"],
+    [`gi* commit -m M`, "gi*"],
+    [`/bin/gi[t] commit -m M`, "/bin/gi[t]"],
+    [`/b?n/git commit -m M`, "/b?n/git"],
+    [`{git,commit} -m M`, "{git,commit}"],
+    [`"$HOME"/bin/gi? commit -m M`, "$HOME/bin/gi?"],
+    [`gi? status`, "gi?"],
+    [`{ /bin/gi? commit -m M; }`, "/bin/gi?"],
+    [`if /bin/gi? commit -m M; then :; fi`, "/bin/gi?"],
+    // Behind a wrapper, and as a wrapper's own name.
+    [`sudo /bin/gi? commit -m M`, "/bin/gi?"],
+    [`env /bin/gi? commit -m M`, "/bin/gi?"],
+    [`sudo -u someone env A=1 /bin/gi? commit -m M`, "/bin/gi?"],
+    [`xargs /bin/gi? commit -m M`, "/bin/gi?"],
+    [`/usr/bin/su?o git commit -m M`, "/usr/bin/su?o"],
+    // Among a wrapper's options or arguments, where it may become several words, or none, ahead of the command.
+    [`sudo -u a* git commit -m M`, "a*"],
+    [`timeout 3* git commit -m M`, "3*"],
+    [`env * commit -m M`, "*"],
+    [`busybox s? -c 'git commit -m M'`, "s?"],
+    // In a script a shell runs.
+    [`bash -c '/bin/gi? commit -m M'`, "/bin/gi?"],
+  ] as const) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.text.includes(UNKNOWN), command);
+    assert.equal(posts[0]!.unreadName, word, command);
+  }
+  // Quoted or escaped, the word is the name as written, and a glob among the arguments doesn't change it.
+  for (const command of [`'gi?' commit -m M`, `gi\\? commit -m M`, `gi'?' commit -m M`, `"/bin/gi?" commit -m M`]) {
+    assert.deepEqual(texts(command), [], command);
+  }
+  assert.deepEqual(texts(`git commit -m a*`), [["this commit message", "a*"]]);
+  assert.deepEqual(texts(`sudo git add src/*.ts`), []);
+  // [, [[ and a lone { are commands and a group, not patterns.
+  for (const command of [`[ -f x ] && git commit -m M`, `[[ -n x ]] && git commit -m M`, `{ git commit -m M; }`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+});
+
 test("bashPosts reads a script with a part the outer shell fills in as one it can't read, and reads others as scripts", () => {
   for (const command of [
     `bash -c "$X"`,

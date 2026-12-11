@@ -61,7 +61,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words, () => (state.steered = true));
+    const words = unwrap(command.words, () => (state.steered = true), command.patterns);
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     const { stdin } = command;
@@ -609,16 +609,20 @@ const WRAPPERS: Record<string, Options> = {
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
 // doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
 // called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
-// sudo -R, and sudo -i's login shell, which starts in the target's home.
-function unwrap(words: string[], moved: () => void = () => {}): string[] {
+// sudo -R, and sudo -i's login shell, which starts in the target's home. `patterns` says, beside words, which are a
+// glob or a brace expansion: the shell turns one into the names it matches, so a command word, or a word between a
+// wrapper and its command, that is one is read as a name the shell fills in.
+function unwrap(words: string[], moved: () => void = () => {}, patterns: boolean[] = []): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
     const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
     if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
-    if (words[i] !== undefined && hiddenName(words[i]!)) return [UNREAD_NAME, words[i]!];
+    if (words[i] !== undefined && (hiddenName(words[i]!) || patterns[i])) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
+    // busybox and toybox run the command their first word names.
+    if (name !== undefined && MULTI_CALL.has(name) && patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
     if (options === undefined) return words.slice(i);
     let replace: string | undefined;
@@ -644,8 +648,12 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
     });
     if (typeof past === "string") return unreadCommand(name!, past);
     if (split) return unreadCommand(name!, "-S");
-    if (shell !== undefined) return ["sh", "-c", shell];
+    const start = i;
     i = past + (options.positionals ?? 0);
+    // A glob among the wrapper's options or arguments may become several words, or none, and move where the command
+    // starts.
+    for (let k = start + 1; k < Math.min(i, words.length); k++) if (patterns[k]) return [UNREAD_NAME, words[k]!];
+    if (shell !== undefined) return ["sh", "-c", shell];
     // bash's time keyword times a pipeline, which can start with a keyword of its own, as in time { …; } or time ! ….
     if (name === "time") while (i < words.length && LEADING_KEYWORDS.has(words[i]!)) i++;
     // flock's -c may also follow its lock file.
@@ -658,6 +666,7 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
       const added = unknown("the arguments xargs adds");
       const rest = words.slice(i);
       words = replace === undefined ? [...rest, added] : rest.map((w) => w.split(replace!).join(added));
+      patterns = patterns.slice(i);
       i = 0;
     }
   }

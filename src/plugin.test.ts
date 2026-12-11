@@ -150,6 +150,25 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }
+  for (const [command, word] of [
+    [`/bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`{git,commit} -m "${CLEAN}"`, "{git,commit}"],
+    [`/bin/gi[t] commit -m "${CLEAN}"`, "/bin/gi[t]"],
+    [`gi* commit -m "${CLEAN}"`, "gi*"],
+    [`sudo /bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`env /bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`sudo -u a* git commit -m "${CLEAN}"`, "a*"],
+    [`timeout 3* git commit -m "${CLEAN}"`, "3*"],
+    [`env * commit -m "${CLEAN}"`, "*"],
+    [`busybox s? -c 'git commit -m "${CLEAN}"'`, "s?"],
+  ] as const) {
+    const reason = hook(bash(command)).reason;
+    assert.ok(reason.includes(`the command name \`${word}\` is filled in by the shell only when it runs`), command);
+    assert.match(reason, /Nothing was posted; write the command's name out, and try again\./, command);
+  }
+  assert.equal(hook(bash(`'/bin/gi?' commit -m "${CLEAN}"`)).denied, false);
+  assert.equal(hook(bash(`gi\\? commit -m "${CLEAN}"`)).denied, false);
+  assert.match(hook(bash(`[ -n x ] && git commit -m "${LEAKY}"`)).reason, /1 finding in this commit message/);
   const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
   assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);
   assert.match(named, /Nothing was posted; write the command's name out, and try again\./);
