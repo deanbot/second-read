@@ -1,7 +1,7 @@
 // Feeds the Claude Code plugin's hook made-up tool calls, as Claude Code would, and reads what it decides.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -867,14 +867,16 @@ test("the hook applies a scoped entry to the repository a post goes to, when it 
   const cases: [object, string, boolean][] = [
     [bash(`git commit -m "${LEAKY}"`), matching, false],
     [bash(`git commit -m "${LEAKY}"`), other, true],
-    [bash(`git -C ${matching} commit -m "${LEAKY}"`), other, false],
+    [bash(`git -C ${realpathSync(matching)} commit -m "${LEAKY}"`), other, false],
+    [bash(`git -C ${realpathSync(matching)}/.git/.. commit -m "${LEAKY}"`), other, true],
     [bash(`cd ${matching} && git commit -m "${LEAKY}"`), matching, true],
     [bash(`gh issue create -t T -b "${LEAKY}" -R github.com/example-org/example`), other, false],
     [bash(`gh issue create -t T -b "${LEAKY}" -R github.com/another-org/example`), matching, true],
     [bash(`gh pr create -t T -b "${LEAKY}"`), matching, true],
     [bash(`gh pr comment https://github.com/example-org/example/pull/4 -b "${LEAKY}"`), other, false],
-    [bash(`gh api repos/example-org/example/issues -f title="${LEAKY}"`), other, false],
-    [bash(`gh api repos/another-org/example/issues -f title="${LEAKY}"`), matching, true],
+    [bash(`gh api --hostname github.com repos/example-org/example/issues -f title="${LEAKY}"`), other, false],
+    [bash(`gh api repos/example-org/example/issues -f title="${LEAKY}"`), matching, true],
+    [bash(`gh api --hostname github.com repos/another-org/example/issues -f title="${LEAKY}"`), matching, true],
     [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "example-org", repo: "example", title: LEAKY } }, other, false],
     [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "another-org", repo: "example", title: LEAKY } }, matching, true],
   ];

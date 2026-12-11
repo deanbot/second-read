@@ -1,6 +1,6 @@
 // What a Claude Code tool call would post: the text of gh and git commands run through Bash, and the text of a
 // GitHub tool from an MCP server.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
@@ -894,15 +894,16 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
 const GH_API_VALUE_FLAGS = new Set(["-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q",
   "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache", "--input"]);
 
-// Where a gh api request goes, for the endpoints whose text stays in the repository they name. An endpoint the server
-// could read as another one isn't clear.
+// Where a gh api request goes, for the endpoints whose text stays in the repository they name, when --hostname gives
+// the host: gh takes any other from its environment or its own config. An endpoint the server could read as another
+// one isn't clear.
 const API_REPO =
   /^\/?repos\/([^/]+\/[^/]+)\/(?:issues|pulls|comments|commits|releases|labels|milestones|git|contents)(?:[/?]|$)/;
 
 function apiDestination(endpoint: string, hostname: string | undefined): { to?: Destination } {
   const repo = API_REPO.exec(endpoint)?.[1];
-  if (repo === undefined || /\.\.|\/\/|[%#\\]/.test(endpoint)) return {};
-  return { to: { repos: [hostname === undefined ? repo : `${hostname}/${repo}`] } };
+  if (hostname === undefined || repo === undefined || /\.\.|\/\/|[%#\\]/.test(endpoint)) return {};
+  return { to: { repos: [`${hostname}/${repo}`] } };
 }
 
 // gh api sends its fields, or the --input file, and switches to POST when it has either. A GraphQL query that
@@ -1048,12 +1049,15 @@ function gitPosts(
   // Whether the repository the message goes to is surely the one at `dir`: no option before the command but a
   // -C the hook can follow.
   let plain = true;
+  // Whether git surely reads each -C as the folder `dir` names.
+  let direct = true;
   let i = 0;
   for (; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-C") {
       const to = args[++i];
       if (to !== undefined && !to.includes(UNKNOWN)) {
+        if (!isDirect(dir, to)) direct = false;
         dir = resolve(dir, to);
         if (isAbsolute(to)) files = { ...files, unsure: false };
       } else plain = false;
@@ -1074,8 +1078,20 @@ function gitPosts(
     text,
     cwd: dir,
     ...(files.unsure ? { unsure: true } : {}),
-    ...(plain ? { message: true, to: { from: "git" as const } } : {}),
+    ...(plain ? { message: true } : {}),
+    ...(plain && direct ? { to: { from: "git" as const } } : {}),
   }));
+}
+
+// Whether a path names the same folder read as text and read by the system, which follows each link in it before a ..
+// after it: one with no .. and no link past the folder it starts from.
+function isDirect(dir: string, path: string): boolean {
+  if (path.split(/[\\/]/).includes("..")) return false;
+  try {
+    return realpathSync(resolve(dir, path)) === resolve(realpathSync(dir), path);
+  } catch {
+    return false;
+  }
 }
 
 // A glob or brace expansion the shell turns into other words, or into none, in a git call: in its options or

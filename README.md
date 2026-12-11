@@ -197,11 +197,13 @@ An entry applies only when every repository the text can reach matches one block
 - **A call in the plugin:** one that's a single `gh` or `git` command, its words written out, and nothing else: no `cd`,
   variable, `$(…)`, glob, pipe, redirection, wrapper or second command. A `git commit` or `git tag` goes by every
   remote, as above. A `gh` post has to name its repository once, with its host (`--repo github.com/<owner>/<repo>`, or
-  an issue's or pull request's URL), or be a `gh api repos/<owner>/<repo>/…` call.
+  an issue's or pull request's URL), or be a `gh api --hostname <host> repos/<owner>/<repo>/…` call. A `git -C` folder
+  has to be written without `..` and with no link in it.
 - **A GitHub tool's post, in the plugin:** the `owner` and `repo` it's given, on `github.com`, for the tools for issues,
   pull requests, comments, reviews and releases.
 
-Anything else is checked as usual, such as gists, `gh repo`, GraphQL and other `gh api` endpoints.
+Anything else is checked as usual, such as gists, `gh repo`, GraphQL, other `gh api` endpoints, and in the plugin, a
+`gh` call that doesn't write out its host.
 
 Some limits:
 
@@ -210,8 +212,6 @@ Some limits:
   `git remote set-url`, which keeps the old repository's branches.
 - `gh` logged in to a single host other than `github.com` takes that host by default, which isn't read: set
   `GH_HOST`, or write the host in `--repo`.
-- The plugin reads `GH_HOST` from the environment Claude Code runs it in. One set only in a shell's startup file isn't
-  seen.
 - The plugin's model check doesn't read these blocks, so it can still refuse a post that names a private project.
 
 ## The guards

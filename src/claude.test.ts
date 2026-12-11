@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -1036,20 +1036,24 @@ test("a post says which repository it goes to only in a call that's one command,
     return posts.map((p) => p.to).find((t) => t !== undefined);
   };
   const git = { from: "git" };
+  mkdirSync(join(scratch, "elsewhere", "inner"), { recursive: true });
+  symlinkSync(join(scratch, "elsewhere"), join(repo, "link"));
   const full = { repos: ["github.com/example-org/example"] };
   const url = "https://github.com/example-org/example";
   const known: [string, object][] = [
     ["git commit -m M", git],
     [`git commit -am 'It costs $5, a \`b\` and (c) | d\n\nBody; more.' -m "A \\"quoted\\" \\$x"`, git],
     ["git tag -a v1 -m M", git],
-    ["git -C /elsewhere commit -m M", git],
+    ["git -C sub commit -m M", git],
+    ["git -C . -C sub commit -m M", git],
+    [`git -C ${realpathSync(join(repo, "sub"))} commit -m M`, git],
     ["gh issue comment 4 -b B -R github.com/example-org/example", full],
     ["gh pr create --title 'A title' --body=B --repo=github.com/example-org/example", full],
     [`gh issue create -t T -R ${url}`, { repos: [url] }],
     [`gh pr comment ${url}/pull/4 -b B`, { repos: [url] }],
     ["  gh release create v1 -R github.com/example-org/example\n", full],
-    ["gh api repos/example-org/example/issues -f title=T", { repos: ["example-org/example"] }],
-    ["gh api /repos/example-org/example/pulls/4/comments -f 'body=B c'", { repos: ["example-org/example"] }],
+    ["gh api repos/example-org/example/issues -f title=T --hostname=github.com", full],
+    ["gh api --hostname github.com /repos/example-org/example/pulls/4/comments -f 'body=B c'", full],
     ["gh api --hostname github.com repos/example-org/example/issues/4 -X PATCH -f body=B", full],
   ];
   for (const [command, expected] of known) assert.deepEqual(to(command), expected, command);
@@ -1066,7 +1070,7 @@ test("a post says which repository it goes to only in a call that's one command,
     `${NAMED} $FLAGS`,
     `${NAMED} --label "$(cat label)"`,
     `${NAMED} --label \`cat label\``,
-    "gh api repos/example-org/example/issues/$N/comments -f body=B",
+    "gh api --hostname github.com repos/example-org/example/issues/$N/comments -f body=B",
     `${NAMED} =git`,
     `${NAMED} ~/x`,
     // Another command beside it, or a part of one.
@@ -1080,18 +1084,27 @@ test("a post says which repository it goes to only in a call that's one command,
       "env X", "sudo X", "time X", "command X", "echo 4 | xargs X", "for x in a; do X; done", "bash -c 'X'", "eval 'X'",
     ].flatMap((form) => [form.replace("X", () => NAMED), form.replace("X", () => "git commit -m M")]),
     "git -c remote.origin.url=x commit -m M",
+    // A folder that could be another one once its links are followed, or that isn't there.
+    "git -C link commit -m M",
+    "git -C link/inner commit -m M",
+    "git -C link/.. commit -m M",
+    "git -C sub/.. commit -m M",
+    "git -C .. commit -m M",
+    "git -C link -C . commit -m M",
+    "git -C missing commit -m M",
     "git --git-dir=/elsewhere commit -m M",
-    // Posts with no repository, or an endpoint that isn't clear.
+    // Posts with no repository, a request with no host, or an endpoint that isn't clear.
+    "gh api repos/example-org/example/issues -f title=T",
     "gh gist create -d D -",
     "gh repo edit github.com/example-org/example -d D",
-    "gh api graphql -f 'query=mutation { x }'",
-    "gh api 'repos/{owner}/{repo}/../x/issues' -f title=T",
-    "gh api repos/example-org/example/forks -f name=N",
-    "gh api repos/example-org/example -X PATCH -f description=D",
-    "gh api repos/example-org/example/issues/../../../a/b/issues -f title=T",
-    "gh api repos/example-org/example/issues/%2e%2e -f title=T",
-    "gh api repos/example-org/example//issues -f title=T",
-    "gh api orgs/example-org/example/issues -f title=T",
+    "gh api --hostname github.com graphql -f 'query=mutation { x }'",
+    "gh api --hostname github.com 'repos/{owner}/{repo}/../x/issues' -f title=T",
+    "gh api --hostname github.com repos/example-org/example/forks -f name=N",
+    "gh api --hostname github.com repos/example-org/example -X PATCH -f description=D",
+    "gh api --hostname github.com repos/example-org/example/issues/../../../a/b/issues -f title=T",
+    "gh api --hostname github.com repos/example-org/example/issues/%2e%2e -f title=T",
+    "gh api --hostname github.com repos/example-org/example//issues -f title=T",
+    "gh api --hostname github.com orgs/example-org/example/issues -f title=T",
   ];
   for (const command of unclear) assert.equal(to(command), undefined, command);
 });
