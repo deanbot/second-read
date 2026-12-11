@@ -111,6 +111,8 @@ const PLAIN_ARITHMETIC = /\$\(\([^()'"`;]*\)\)/g;
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
 export function output(command: SimpleCommand): string | undefined {
+  // A glob with a group, as in x(a|b), prints the files it finds.
+  if (command.patterns?.some(Boolean) && command.words.some((w) => w.includes("("))) return undefined;
   const [written, ...args] = command.words;
   const name = written === undefined ? undefined : (equalsName(written) ?? written);
   if ((name === "cat" && args.every((a) => a === "-")) || name === "tee") {
@@ -341,8 +343,8 @@ class Parser {
       const position = k === current.words.length;
       // A case item's commands end before the esac, or zsh's }, that closes the statement.
       if (inCase && position && closesCase(s, this.i, end === "brace case")) {
-        // In zsh's, the } of a group open in the item closes that group.
-        if (end === "case" || !open.some((b) => b.close === "}")) break;
+        // The } of a group open in the item closes that group.
+        if (!open.some((b) => b.close === "}")) break;
       }
       if (c === " " || c === "\t") {
         this.i++;
@@ -365,9 +367,9 @@ class Parser {
           this.arithmetic(loop ? SUBSTITUTES : new RegExp(`${SUBSTITUTES.source}|${QUOTES.source}|${SEPARATES.source}`));
           if (loop) current.closed = "for ((…))";
         } else if (position) {
-          this.i++;
+          const at = this.i++;
           out.push(...inside(start(true), () => this.list(")")));
-          this.i++;
+          this.closes(at, ")");
         } else if (this.definition() && (own.length === 1 || (own.length === 2 && own[0] === "function"))) {
           // A function's header, NAME () or function NAME (): its body, which follows, is read as commands.
           current.words.length = current.patterns.length = k;
@@ -770,7 +772,7 @@ class Parser {
       this.i += 2;
       const block: Block = { parent: this.block, scoped: true };
       const inner = this.inner(() => this.list(")"), block);
-      if (s[this.i] === ")") this.i++;
+      this.closes(start, ")");
       // What a command inside a compound one prints isn't known to be all the substitution gives.
       const text = inner.length === 1 && inner[0]!.block === block ? output(inner[0]!) : undefined;
       return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
@@ -809,7 +811,7 @@ class Parser {
       if (s[this.i] === "\\" && "$`\\".includes(s[this.i + 1] ?? "")) this.i++;
       source += s[this.i] ?? "";
     }
-    this.i++;
+    this.closes(start, "`");
     this.inner(() => this.child(source).list("end"));
     return unknown(s.slice(start, this.i));
   }
@@ -818,8 +820,14 @@ class Parser {
     const start = this.i;
     this.i += 2;
     this.inner(() => this.list(")"));
-    this.i++;
+    this.closes(start, ")");
     return unknown(this.s.slice(start, this.i));
+  }
+
+  // Past the character that closes what started at `start`. With none, where it ends isn't known, so it isn't read.
+  private closes(start: number, close: string) {
+    if (this.s[this.i] === close) this.i++;
+    else this.unread.push(brief(this.s.slice(start)));
   }
 
   // The commands a substitution runs, kept to run ahead of the command it's in.

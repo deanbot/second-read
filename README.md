@@ -334,10 +334,11 @@ compound command, and what one gives the next command or a file, is text that ca
 doesn't read is denied as syntax it can't read; write the commands out another way. Those are a `case` it can't read
 to its end, `coproc`, zsh's `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or
 with no `;` before its `do`, a command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob
-qualifiers (`*(e:…:)`), a command substitution inside `${…}` or `$((…))`, and a `((…))` with a separator, a quote or
-a substitution in it. A command line is read by bash's syntax, plus the zsh forms above and two more. A word that
-starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path,
-is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its
+qualifiers (`*(e:…:)`), a command substitution inside `${…}` or `$((…))`, a `((…))` with a separator, a quote or a
+substitution in it, and a subshell or a substitution that never closes (a `)` in a comment doesn't close one). A
+command line is read by bash's syntax, plus the zsh forms above and two more. A word that starts with an unquoted
+`=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path, is text the shell fills
+in, and as a command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its
 commands are read and its file's text isn't known, so a shell given one as its script is denied as one it can't find.
 A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
 `bash -c "echo $X"`, is denied the same way, since that part becomes script text; single-quote the script so the

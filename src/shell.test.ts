@@ -262,8 +262,13 @@ test("parseShell marks a reserved word in a place where it reads none, and reads
     [`{ a x } always { b }`, "} always"],
     [`if (a) { b } else { c }`, "} else"],
     [`if (a) { b } elif (c) { d }`, "} elif"],
-    // A group that never closes.
+    // A group, a substitution or a subshell that never closes, a ) in a comment being the comment's.
     [`echo x(a; b`, "x(a; b"],
+    [`echo "$(a #)"; b`, `$(a #)"; b`],
+    [`echo $(a x(b) #)`, "$(a x(b) #)"],
+    [`cat <(a; b`, "<(a; b"],
+    [`(a; b`, "(a; b"],
+    ["echo `a; b", "`a; b"],
     // zsh's e and + glob qualifiers, which name a command, in any word that's a glob of files.
     [`echo xa(e:'b':)`, "xa(e:'b':)"],
     [`echo xa(+f)`, "xa(+f)"],
@@ -324,6 +329,8 @@ test("parseShell marks a reserved word in a place where it reads none, and reads
     `{ { a; } }`,
     `echo a } b`,
     `echo or else`,
+    `x=$(a # it's one (b\n)`,
+    `echo "$(cat <<'EOF'\nit's (one\nEOF\n)"`,
     `ls x@(jpeg|png) @(c++|d) x@(a|+(b))`,
     `time -p (git status)`,
     `ls *(.) *(/) *(om[1]) *(.N) *(Lk+10) x@(a|b).ts`,
@@ -384,6 +391,10 @@ test("parseShell reads a compound command's input and output as unknown", () => 
   }
   assert.deepEqual(words(`c "$(case x in a) echo one;; esac)"`)[1], ["c", `${UNKNOWN}$(case x in a) echo one;; esac)${UNKNOWN_END}`]);
   assert.deepEqual(words(`c "$(echo one)"`)[1], ["c", "one"]);
+  // Nor is what echo prints of a glob with a group, which may be files' names.
+  assert.equal(stdin(`echo x(a|b) | c`, "c"), UNKNOWN + "the output of echo x(a|b)" + UNKNOWN_END);
+  assert.deepEqual(words(`c "$(echo x(a|b))"`)[1], ["c", `${UNKNOWN}$(echo x(a|b))${UNKNOWN_END}`]);
+  assert.equal(stdin(`echo 'x(a|b)' | c`, "c"), "x(a|b)\n");
   // What goes into one isn't known for any command in it, nor is a function's input when it's called.
   for (const source of [
     `echo X | (b; c)`,
