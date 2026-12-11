@@ -295,6 +295,11 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
     [`gh -R a/b* pr comment 1 -b B`, "a/b*"],
     [`gh pr comment 1 -b B x*`, "x*"],
     [`gh api repos/x/y/issues/1/comments -f body=x*`, "body=x*"],
+    // A brace expansion anywhere in a git or gh call, since its alternatives can be options.
+    [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
+    [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
+    [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
+    [`git add src/{a,b}.ts`, "src/{a,b}.ts"],
   ] as const) {
     const posts = bashPosts(command, repo, home);
     assert.equal(posts.length, 1, command);
@@ -315,7 +320,15 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
   // An array assignment's words aren't a command, and a command substitution in one is still read.
   assert.deepEqual(texts(`files=(src/*.ts); git commit -m M`), [["this commit message", "M"]]);
   assert.deepEqual(texts(`arr+=(a*) && git commit -m M`), [["this commit message", "M"]]);
-  assert.deepEqual(texts(`x=($(git commit -m M))`), [["this commit message", "M"]]);
+  for (const command of [
+    `x=($(git commit -m M))`,
+    `x=(<(git commit -m M))`,
+    `x=(>(git commit -m M))`,
+    `x=(=(git commit -m M))`,
+    `x=(a <(git commit -m M))`,
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
   // [, [[ and a lone { are commands and a group, not patterns.
   for (const command of [`[ -f x ] && git commit -m M`, `[[ -n x ]] && git commit -m M`, `{ git commit -m M; }`]) {
     assert.deepEqual(texts(command), [["this commit message", "M"]], command);

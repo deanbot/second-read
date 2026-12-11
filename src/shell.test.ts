@@ -87,17 +87,21 @@ test("parseShell marks what the shell fills in only when it runs", () => {
 
 test("parseShell marks each word that is an unquoted glob or brace expansion, and leaves quoted ones as written", () => {
   const patterns = (source: string) => parseShell(source).map((c) => c.patterns);
-  assert.deepEqual(patterns(`/bin/gi? a* b`), [[true, true, false]]);
-  assert.deepEqual(patterns(`x <(y) a*`), [undefined, [false, false, true]]);
-  for (const word of [`gi*`, `gi?`, `gi[t]`, `{git,x}`, `{a..b}`, `"$HOME"/bin/gi?`, `/b?n/git`, `gi[t"]"`, `{{x},git}`, `{'}',git}`, `{x},y}`]) {
-    assert.deepEqual(patterns(`${word} commit`), [[true, false]], word);
+  assert.deepEqual(patterns(`/bin/gi? a* b`), [["glob", "glob", false]]);
+  assert.deepEqual(patterns(`x <(y) a*`), [undefined, [false, false, "glob"]]);
+  for (const word of [`gi*`, `gi?`, `gi[t]`, `"$HOME"/bin/gi?`, `/b?n/git`, `gi[t"]"`]) {
+    assert.deepEqual(patterns(`${word} commit`), [["glob", false]], word);
+  }
+  // A brace expansion is one whatever else the word has.
+  for (const word of [`{git,x}`, `{a..b}`, `{{x},git}`, `{'}',git}`, `{x},y}`, `{a*,b}`, `*{a,b}`]) {
+    assert.deepEqual(patterns(`${word} commit`), [["brace", false]], word);
   }
   // Quoted, escaped or filled-in parts are taken as written, and a [ or { that opens nothing isn't a pattern.
   for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `[[`, `\${x}`]) {
     assert.deepEqual(patterns(`${word} commit`), [undefined], word);
   }
   // A lone { opens a group, which is dropped with the flag beside it.
-  assert.deepEqual(parseShell(`{ a* x; }`)[0], { words: ["a*", "x"], expands: true, patterns: [true, false] });
+  assert.deepEqual(parseShell(`{ a* x; }`)[0], { words: ["a*", "x"], expands: true, patterns: ["glob", false] });
   assert.deepEqual(parseShell(`if [ -f x ]; then y; fi`).map((c) => c.patterns), [undefined, undefined]);
 });
 
@@ -109,6 +113,10 @@ test("parseShell reads an array assignment as one word, and keeps the commands o
   assert.deepEqual(words(`(x=(*(.)); y)`), [["x=(* ( . ))"], ["y"]]);
   // Quoted, or with a space before the (, it isn't an array.
   assert.deepEqual(words(`"x"=(a)`), [["x=", "a"]]);
+  // A process substitution's commands are kept too.
+  for (const sub of [`<(gh pr view 1)`, `>(gh pr view 1)`, `=(gh pr view 1)`]) {
+    assert.deepEqual(words(`x=(a ${sub})`), [["gh", "pr", "view", "1"], [`x=(a ${UNKNOWN}${sub}${UNKNOWN_END})`]], sub);
+  }
 });
 
 test("parseShell keeps going past text it can't finish, so nothing is skipped", () => {

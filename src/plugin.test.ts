@@ -177,6 +177,9 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     [`git commit -[m] "${CLEAN}"`, "-[m]"],
     [`gh {pr,} comment 1 -b "${CLEAN}"`, "{pr,}"],
     [`gh pr comment 1 --bod[y] "${CLEAN}"`, "--bod[y]"],
+    [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
+    [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
+    [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
   ] as const) {
     const reason = hook(bash(command)).reason;
     assert.ok(reason.includes(`the word \`${word}\` is filled in by the shell only when it runs`), command);
@@ -185,6 +188,7 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   assert.equal(hook(bash(`gi\\? commit -m "${CLEAN}"`)).denied, false);
   assert.equal(hook(bash(`git add src/*.ts`)).denied, false);
   assert.match(hook(bash(`files=(src/*.ts); git commit -m "${LEAKY}"`)).reason, /1 finding in this commit message/);
+  assert.match(hook(bash(`x=(<(git commit -m "${LEAKY}"))`)).reason, /1 finding in this commit message/);
   assert.match(hook(bash(`[ -n x ] && git commit -m "${LEAKY}"`)).reason, /1 finding in this commit message/);
   const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
   assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);

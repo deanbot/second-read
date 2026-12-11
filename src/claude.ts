@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
-import { equalsName, LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
+import {
+  equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END, unknown,
+} from "./shell.ts";
 
 export interface Post {
   where: string;
@@ -63,7 +65,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const out = { patterns: [] as boolean[] };
+    const out = { patterns: [] as Pattern[] };
     const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
@@ -618,8 +620,8 @@ const WRAPPERS: Record<string, Options> = {
 function unwrap(
   words: string[],
   moved: () => void = () => {},
-  patterns: boolean[] = [],
-  out: { patterns: boolean[] } = { patterns: [] },
+  patterns: Pattern[] = [],
+  out: { patterns: Pattern[] } = { patterns: [] },
 ): string[] {
   let i = 0;
   for (;;) {
@@ -998,21 +1000,22 @@ function gitPosts(
 }
 
 // A glob or brace expansion the shell turns into other words, or into none, in a git call: in its options or
-// subcommand, or anywhere in a commit or a tag, which can post what the words become. Another subcommand's operands,
-// as in git add src/*.ts, are left alone.
-function gitPattern(args: string[], patterns: boolean[]): string | undefined {
+// subcommand, or anywhere in a commit or a tag, which can post what the words become. A brace expansion anywhere,
+// since its alternatives can be options, as in {--body,x}. A glob among another subcommand's operands, as in git add
+// src/*.ts, is left alone.
+function gitPattern(args: string[], patterns: Pattern[]): string | undefined {
   let i = 0;
   while (i < args.length && (args[i]!.startsWith("-") || patterns[i])) {
     if (args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!)) i++;
     i++;
   }
   const posts = args[i] === "commit" || args[i] === "tag";
-  return args.find((arg, k) => patterns[k] && (k <= i || arg.startsWith("-") || posts));
+  return args.find((arg, k) => patterns[k] && (k <= i || arg.startsWith("-") || posts || patterns[k] === "brace"));
 }
 
-// The same for a gh call: in its options or its command words (pr comment, with -R before them), or anywhere in a
-// call that posts.
-function ghPattern(args: string[], patterns: boolean[], posts: boolean): string | undefined {
+// The same for a gh call: in its options or its command words (pr comment, with -R before them), anywhere in a call
+// that posts, or a brace expansion anywhere.
+function ghPattern(args: string[], patterns: Pattern[], posts: boolean): string | undefined {
   if (!patterns.some(Boolean)) return undefined;
   let last = 0;
   // gh api has one command word.
@@ -1021,7 +1024,7 @@ function ghPattern(args: string[], patterns: boolean[], posts: boolean): string 
     else if (!args[i]!.startsWith("-")) found += args[i] === "api" && found === 0 ? 2 : 1;
     last = i;
   }
-  return args.find((arg, k) => patterns[k] && (k <= last || arg.startsWith("-") || posts));
+  return args.find((arg, k) => patterns[k] && (k <= last || arg.startsWith("-") || posts || patterns[k] === "brace"));
 }
 
 // Each -m is a paragraph of the one message.

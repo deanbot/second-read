@@ -321,34 +321,34 @@ in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose
 (`/bin/gi?`, `gi[t]`, `{git,x}`) is denied the same way, since the shell fills it in from the files it finds; so is
 a wrapper's own name or a `busybox` or `toybox` command's name written so, and a glob or brace expansion among a
 wrapper's options or words before its command (`sudo -u a* …`, `timeout 3* …`), in `git`'s or `gh`'s options or
-subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), or anywhere in a call that posts (`git commit -m M
-src/*.ts`). A glob among another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped
-(`'gi?'`, `gi\?`), a word is read as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array
-assignment, as in `files=(src/*.ts)`, aren't a command. A command line is read by bash's syntax, plus two zsh forms. A word that
-starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path,
-is text the shell fills in, and as a
-command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands are read and its file's text
-isn't known, so a shell given one as its script is denied as one it can't find. A script for `sh -c`, `eval`,
-`watch`, `flock -c` or `script -c` with any
-part the outer shell fills in, such as `bash -c "echo $X"`, is denied the same way, since that part becomes script
-text; single-quote the script so the outer shell leaves it alone, or run its commands directly. A shell's options
-are read before its `-c` script, as in `bash -lc '…'` or `zsh -oerrexit -c '…'`, each as that shell's own
-documentation gives them: bash (3.2 and 5.x), dash, zsh and ksh. `sh` may be any of them, so its options are read only
-where they all read them alike. A shell given no `-c` and no script file reads its script from its input, which is
-read when it's a here-document, a here-string or what `echo -e`, `echo -E` or `printf` prints, after every
-redirection of the command's input; other input, or none, is denied as a script it can't read. A plain `echo` with a
-backslash, or a lone `-` before its text, prints differently in zsh and bash, so its text isn't known. A script file
-(`bash script.sh`) isn't read, unless it names the shell's input, as `/dev/stdin` does. The script `source` or `.`
-runs is read the same way, and since it runs in the shell itself, it can change folder. An option a shell doesn't
-document, a word before the script with any part the shell fills in (`bash -o $X`, or a script file's path such as
-`"$D"/x.sh`; write the path out, or `cd` to its folder first) or an unquoted brace expansion or glob (`bash *`), and
-a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an option or its input are denied
-as scripts it can't find. A login or interactive shell, one given a startup file by option or by `BASH_ENV`, `ENV` or
-`ZDOTDIR`, and every zsh, which reads its `.zshenv`, run a file first that can change folder. Past an
-option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
-so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
-write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's
-value as `--name=value`, or for `env -S`, the command written out in full.
+subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), anywhere in a call that posts (`git commit -m M
+src/*.ts`), or, for a brace expansion, anywhere in a `git` or `gh` call (`gh pr comment 1 {--body,x}`). A glob among
+another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped (`'gi?'`, `gi\?`), a word is read
+as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array assignment, as in
+`files=(src/*.ts)`, aren't a command. A command line is read by bash's syntax, plus two zsh forms. A word that starts
+with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path, is text
+the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands
+are read and its file's text isn't known, so a shell given one as its script is denied as one it can't find. A script
+for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
+`bash -c "echo $X"`, is denied the same way, since that part becomes script text; single-quote the script so the
+outer shell leaves it alone, or run its commands directly. A shell's options are read before its `-c` script, as in
+`bash -lc '…'` or `zsh -oerrexit -c '…'`, each as that shell's own documentation gives them: bash (3.2 and 5.x),
+dash, zsh and ksh. `sh` may be any of them, so its options are read only where they all read them alike. A shell
+given no `-c` and no script file reads its script from its input, which is read when it's a here-document, a
+here-string or what `echo -e`, `echo -E` or `printf` prints, after every redirection of the command's input; other
+input, or none, is denied as a script it can't read. A plain `echo` with a backslash, or a lone `-` before its text,
+prints differently in zsh and bash, so its text isn't known. A script file (`bash script.sh`) isn't read, unless it
+names the shell's input, as `/dev/stdin` does. The script `source` or `.` runs is read the same way, and since it runs
+in the shell itself, it can change folder. An option a shell doesn't document, a word before the script with any part
+the shell fills in (`bash -o $X`, or a script file's path such as `"$D"/x.sh`; write the path out, or `cd` to its
+folder first) or an unquoted brace expansion or glob (`bash *`), and a shell whose options aren't read (`tcsh`,
+`fish`, `busybox sh` and others) given an option or its input are denied as scripts it can't find. A login or
+interactive shell, one given a startup file by option or by `BASH_ENV`, `ENV` or `ZDOTDIR`, and every zsh, which reads
+its `.zshenv`, run a file first that can change folder. Past an option it doesn't know, or `env -S`, which builds the
+command from a string, where the command starts isn't known, so the call is denied as one it can't read, whatever
+follows. The reason names the wrapper and option, and what to write instead: the command without the wrapper, a `cd`
+first in place of an option that changes folder, the option's value as `--name=value`, or for `env -S`, the command
+written out in full.
 
 ### The model check
 

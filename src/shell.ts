@@ -21,8 +21,11 @@ export interface SimpleCommand {
   // Whether a word has an unquoted *, ?, [ or {, which a glob or brace expansion may turn into several words.
   expands?: true;
   // For each word, whether the shell reads it as a glob or a brace expansion (see pattern), when any word is one.
-  patterns?: boolean[];
+  patterns?: Pattern[];
 }
+
+// A word with a brace expansion is "brace", whatever else it has; one with only a glob is "glob".
+export type Pattern = false | "glob" | "brace";
 
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
 // backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped.
@@ -40,16 +43,16 @@ export function parseShell(source: string): SimpleCommand[] {
 // (quoted, escaped, or filled in) replaced by NUL. An unquoted * or ? always counts; an unquoted [ when a ] follows it
 // in the word; an unquoted { followed by an unquoted , or .. and then an unquoted }, nested pairs and all. So [, [[
 // and a lone { are left alone.
-function pattern(text: string, bare: string): boolean {
-  if (/[*?]/.test(bare)) return true;
+function pattern(text: string, bare: string): Pattern {
+  let glob = /[*?]/.test(bare);
   for (let p = 0; p < bare.length; p++) {
-    if (bare[p] === "[" && text.indexOf("]", p + 1) > 0) return true;
+    if (bare[p] === "[" && text.indexOf("]", p + 1) > 0) glob = true;
     if (bare[p] === "{") {
       const separator = /,|\.\./.exec(bare.slice(p + 1));
-      if (separator && bare.indexOf("}", p + 1 + separator.index + separator[0].length) > 0) return true;
+      if (separator && bare.indexOf("}", p + 1 + separator.index + separator[0].length) > 0) return "brace";
     }
   }
-  return false;
+  return glob ? "glob" : false;
 }
 
 // NAME=( or NAME+=( as the start of a word: an array assignment, whose words aren't a command.
@@ -111,7 +114,7 @@ interface Draft {
   writes?: Write[];
   expands?: true;
   // Beside words, whether each is a glob or a brace expansion.
-  patterns: boolean[];
+  patterns: Pattern[];
   pipedFrom?: Draft;
 }
 
@@ -267,7 +270,7 @@ class Parser {
     this.pending = [];
   }
 
-  word(): { text: string; quoted: boolean; expands: boolean; pattern: boolean } {
+  word(): { text: string; quoted: boolean; expands: boolean; pattern: Pattern } {
     const s = this.s;
     let text = "";
     // The text with each character the shell takes as written replaced by NUL, for pattern.
@@ -338,6 +341,8 @@ class Parser {
       } else if (c === ")" && depth === 0) {
         this.i++;
         break;
+      } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
+        items.push(this.processSubstitution());
       } else if (c === "(" || c === ")") {
         depth += c === "(" ? 1 : -1;
         items.push(c);
