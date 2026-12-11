@@ -179,6 +179,13 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   );
   assert.equal(hook(bash(`git commit -m =ls`)).denied, true);
   assert.equal(hook(bash(`git commit -m '=ls'`)).denied, false);
+  assert.equal(hook(bash(`git commit -m ""=ls`)).denied, true);
+  assert.match(
+    hook(bash(`source =(echo 'git commit -m M')`)).reason,
+    /it can't find the script `source =\(echo 'git commit -m M'\)` runs/,
+  );
+  assert.match(hook(bash(`. <(echo 'git commit -m M')`)).reason, /it can't find the script `\. <\(echo/);
+  assert.equal(hook(bash(`source ./x.sh`)).denied, false);
   assert.match(hook(bash(`=$G commit -m "${CLEAN}"`)).reason, /the command name `=\$G` is filled in by the shell/);
   for (const command of [
     `zsh -O -c 'git commit -m "${LEAKY}"'`,
@@ -189,6 +196,10 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     `sudo =git commit -m "${LEAKY}"`,
     `=bash -c 'git commit -m "${LEAKY}"'`,
     `cat =(git commit -m "${LEAKY}")`,
+    `""=git commit -m "${LEAKY}"`,
+    `sudo ''=git commit -m "${LEAKY}"`,
+    `source /dev/stdin <<< 'git commit -m "${LEAKY}"'`,
+    `echo 'git commit -m "${LEAKY}"' | . /dev/stdin`,
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }
@@ -263,6 +274,9 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `env --argv0=-sh sh -c 'git commit -m "${LEAKY}"'`,
     `zsh -c 'git commit -m "${LEAKY}"'`,
     `ksh -E -c 'git commit -m "${LEAKY}"'`,
+    // A script source or . runs in the shell itself.
+    `source ../public/env.sh; git commit -m "${LEAKY}"`,
+    `. ../public/env.sh && git commit -m "${LEAKY}"`,
   ]) {
     assert.equal(at(command).denied, true, command);
   }

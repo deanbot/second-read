@@ -86,6 +86,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
       const expands = !!command.expands;
       posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, written, state));
+    } else if (name === "source" || name === ".") {
+      posts.push(...sourcePosts(words[0]!, args, stdin, !!command.expands, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
@@ -415,6 +417,35 @@ function shellPosts(
     return innerPosts(stdin.text, `${shell}, reading its input`, dir, home, written, state);
   }
   return [unreadInput(shell, dir, state)];
+}
+
+// The posts of a script `source` or `.` runs in the shell itself, read as a shell's script file is: a file's path
+// written out is left as it is, one that names the shell's input reads that input, and an option or a word with a
+// part the shell fills in, such as =(…), is one whose script the parser can't find. The script can change folder or
+// set a variable git reads for the rest of the command.
+function sourcePosts(
+  called: string,
+  args: string[],
+  stdin: Stdin | undefined,
+  expands: boolean,
+  dir: string,
+  home: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
+  const file = args[0];
+  if (file === undefined) return [];
+  state.steered = true;
+  if (/^[-+]/.test(file) || file.includes(UNKNOWN) || (expands && EXPANDS.test(file))) {
+    return [unreadShell(called, file, dir)];
+  }
+  const named = inputPath(file, dir);
+  if (named === undefined) return [];
+  if (named === "other") return [unreadInput(called, dir, state)];
+  if (stdin !== undefined && "text" in stdin && !stdin.text.trimStart().startsWith(UNKNOWN)) {
+    return innerPosts(stdin.text, `${called}, reading its input`, dir, home, written, state);
+  }
+  return [unreadInput(called, dir, state)];
 }
 
 function unreadInput(shell: string, dir: string, state: { steered: boolean }): Post {

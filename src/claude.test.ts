@@ -420,6 +420,18 @@ test("bashPosts reads zsh's =name command word as that name, and =(…) as <(…
     // A lone = is a word, and name=(…) an array.
     `[ x = y ] || git commit -m M`,
     `[ x == y ] || git commit -m M`,
+    // An = past empty quotes is the word's first character as zsh reads it.
+    `""=git commit -m M`,
+    `''=git commit -m M`,
+    `$''=git commit -m M`,
+    `""""=git commit -m M`,
+    `sudo ''=git commit -m M`,
+    `command ""=git commit -m M`,
+    `""=env git commit -m M`,
+    // source and . read a script from a path that names their input.
+    `source /dev/stdin <<< 'git commit -m M'`,
+    `. /dev/fd/0 <<'EOF'\ngit commit -m M\nEOF`,
+    `echo 'git commit -m M' | source /dev/stdin`,
     `bash -c 'a=(1 2); git commit -m M'`,
   ]) {
     assert.deepEqual(texts(command), message, command);
@@ -430,6 +442,10 @@ test("bashPosts reads zsh's =name command word as that name, and =(…) as <(…
     assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
   }
   assert.ok(texts(`gh pr create -t T -b =ls`)[1]?.[1]?.includes(UNKNOWN));
+  assert.ok(texts(`git commit -m ""=ls`)[0]?.[1]?.includes(UNKNOWN));
+  assert.ok(texts(`gh pr create -t T -b ''=ls`)[1]?.[1]?.includes(UNKNOWN));
+  assert.deepEqual(texts(`git commit -m "=ls"`), [["this commit message", "=ls"]]);
+  assert.deepEqual(texts(`git commit -m x''=ls`), [["this commit message", "x=ls"]]);
   assert.deepEqual(texts(`git commit -m '=ls'`), [["this commit message", "=ls"]]);
   assert.deepEqual(texts(`git commit -m \\=ls`), [["this commit message", "=ls"]]);
   assert.deepEqual(texts(`git commit -m=ls`), [["this commit message", "=ls"]]);
@@ -441,6 +457,20 @@ test("bashPosts reads zsh's =name command word as that name, and =(…) as <(…
   // An applet given as =sh is busybox's sh, a shell whose options aren't read.
   assert.ok(unreadShell(`busybox =sh -c 'git commit -m M'`) !== undefined);
   assert.ok(unreadInput(`bash < =(echo 'git commit -m M')`) !== undefined);
+  // source and . run a script in the shell itself, read as a shell's script file is.
+  for (const command of [
+    `source =(echo 'git commit -m M')`,
+    `. =(echo 'git commit -m M')`,
+    `source <(echo 'git commit -m M')`,
+    `. <(echo 'git commit -m M')`,
+    `source $F`,
+    `. -p /tmp x.sh`,
+  ]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  assert.ok(unreadInput(`echo x | source /dev/fd/3`) !== undefined);
+  assert.ok(unreadInput(`curl -s https://example.com/x | source /dev/stdin`) !== undefined);
+  assert.deepEqual(texts(`source ./x.sh`), []);
   assert.ok(texts(`git commit -F =(echo M)`)[0]?.[1]?.includes(UNKNOWN));
   assert.ok(bashPosts(`=(echo git) commit -m M`, repo, home)[0]?.unreadName !== undefined);
 });

@@ -243,7 +243,8 @@ class Parser {
     let text = "";
     let quoted = false;
     let expands = false;
-    const equals = s[this.i] === "=";
+    // Whether the word's first character, past empty quotes such as "", is an unquoted =.
+    let equals = false;
     while (this.i < s.length) {
       const c = s[this.i]!;
       if (META.has(c)) break;
@@ -273,6 +274,7 @@ class Parser {
         text += this.backtick();
       } else {
         if ("*?[{".includes(c)) expands = true;
+        if (c === "=" && text === "") equals = true;
         text += c;
         this.i++;
       }

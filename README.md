@@ -318,7 +318,8 @@ or `watch` runs through `sh -c` is read as that script, and the command `xargs` 
 front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
 `"$TOOLS"/git`, is read as that command. A command line is read by bash's syntax, plus two zsh forms. A word that
-starts with an unquoted `=`, which zsh replaces with a command's full path, is text the shell fills in, and as a
+starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a command's full path,
+is text the shell fills in, and as a
 command's name, as in `=git`, it's that command. `=(…)` is read as `<(…)`: its commands are read and its file's text
 isn't known, so a shell given one as its script is denied as one it can't find. A script for `sh -c`, `eval`,
 `watch`, `flock -c` or `script -c` with any
@@ -330,7 +331,8 @@ where they all read them alike. A shell given no `-c` and no script file reads i
 read when it's a here-document, a here-string or what `echo -e`, `echo -E` or `printf` prints, after every
 redirection of the command's input; other input, or none, is denied as a script it can't read. A plain `echo` with a
 backslash, or a lone `-` before its text, prints differently in zsh and bash, so its text isn't known. A script file
-(`bash script.sh`) isn't read, unless it names the shell's input, as `/dev/stdin` does. An option a shell doesn't
+(`bash script.sh`) isn't read, unless it names the shell's input, as `/dev/stdin` does. The script `source` or `.`
+runs is read the same way, and since it runs in the shell itself, it can change folder. An option a shell doesn't
 document, a word before the script with any part the shell fills in (`bash -o $X`, or a script file's path such as
 `"$D"/x.sh`; write the path out, or `cd` to its folder first) or an unquoted brace expansion or glob (`bash *`), and
 a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an option or its input are denied
