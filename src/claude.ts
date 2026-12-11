@@ -18,6 +18,8 @@ export interface Post {
   text: string;
   // The folder the post is made from, whose repository's allowlist applies.
   cwd: string;
+  // Whether `cwd` isn't surely that folder, as after a cd in a group, so no repository's allowlist applies.
+  unsure?: boolean;
   // For a file's contents, its path in the repository, which may be exempt.
   file?: string;
   // A name the post gives, such as a repository's, checked as a branch name is.
@@ -151,7 +153,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (words[0] === UNREAD_NAME) {
       posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      const found = ghPosts(args, stdin, dir, files);
+      const found = ghPosts(args, stdin, dir, files).map((post) => (sure ? post : { ...post, unsure: true }));
       const word = ghPattern(args, argPatterns, found.length > 0);
       posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
@@ -1042,6 +1044,7 @@ function gitPosts(
     kind: "commit",
     text,
     cwd: dir,
+    ...(files.unsure ? { unsure: true } : {}),
     ...(plain ? { message: true } : {}),
   }));
 }

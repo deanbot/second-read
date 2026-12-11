@@ -529,6 +529,28 @@ test("bashPosts reads a relative file as unknown after a cd in a group, an item 
   }
 });
 
+test("bashPosts marks a post whose folder isn't sure, after a cd in a group, an item or a body", () => {
+  const marks = (command: string) => bashPosts(command, repo, home).map((p) => p.unsure);
+  for (const post of [`gh pr comment 1 -b M`, `gh api repos/o/r/issues/1/comments -f body=M`, `git commit -m M`, `bash -c 'git commit -m M'`]) {
+    for (const before of [
+      `{ cd /other; }`,
+      `{\n  cd /other\n}`,
+      `f() { cd /other; }; f`,
+      `case x in x) cd /other;; esac`,
+      `case x in\n  x)\n    cd /other\n    ;;\nesac`,
+      `{ cd /other; }; cd sub`,
+    ]) {
+      assert.deepEqual(marks(`${before}; ${post}`), [true], `${before}; ${post}`);
+    }
+    for (const before of [`:`, `cd /other`, `(cd /other)`, `x=$(cd /other && pwd)`, `{ a; }`, `{ cd /other; }; cd /repo`]) {
+      assert.deepEqual(marks(`${before}; ${post}`), [undefined], `${before}; ${post}`);
+    }
+  }
+  assert.deepEqual(marks(`{ cd /other; }; git -C /repo commit -m M`), [undefined]);
+  assert.deepEqual(marks(`{ cd /other; }; git -C sub commit -m M`), [true]);
+  assert.deepEqual(marks(`{ cd /other; git commit -m M; }`), [undefined]);
+});
+
 test("bashPosts reads what goes into or out of a compound command as text it doesn't know", () => {
   for (const command of [
     `case $x in a) echo one;; esac | gh pr comment 1 -F -`,

@@ -469,6 +469,38 @@ test("the hook checks a merge commit's author email as an address in a commit", 
   assert.match(merge(`-A "$EMAIL"`).reason, /can't check what this command posts/);
 });
 
+test("the hook applies no repository's allowlist to a post after a cd in a group, an item or a body", () => {
+  const [here, other] = [join(scratch, "allows-here"), join(scratch, "allows-other")];
+  for (const [folder, domain] of [[here, "here-example.co"], [other, "other-example.co"]] as const) {
+    assert.equal(spawnSync("git", ["init", "-q", folder], { env }).status, 0);
+    writeFileSync(join(folder, ".second-read.toml"), `allowed_emails = ["*@${domain}"]\n`);
+  }
+  // Which of the two folders' allowlists apply.
+  const applies = (before: string, post: (body: string) => string) =>
+    ["here", "other"].filter((name) => {
+      const command = `${before}${post(`Ask dev@${name}-example.co about it.`)}`;
+      return !hook({ ...bash(command), cwd: here }).denied;
+    });
+  const comment = (body: string) => `gh pr comment 5 --body "${body}"`;
+  for (const before of [
+    `{ cd ${other}; }; `,
+    `{\n  cd ${other}\n}\n`,
+    `f() { cd ${other}; }; f; `,
+    `f() {\n  cd ${other}\n}\nf\n`,
+    `case x in x) cd ${other};; esac; `,
+    `case x in\n  x)\n    cd ${other}\n    ;;\nesac\n`,
+  ]) {
+    assert.deepEqual(applies(before, comment), [], before);
+    assert.deepEqual(applies(before, (body) => `git commit -m "${body}"`), [], before);
+  }
+  for (const before of ["", `(cd ${other}); `, `ROOT=$(cd ${other} && pwd); `, `{ cd ${other}; }; cd ${here}; `]) {
+    assert.deepEqual(applies(before, comment), ["here"], before);
+  }
+  for (const before of [`cd ${other}; `, `{ cd ${other}; }; cd ${other}; `]) {
+    assert.deepEqual(applies(before, comment), ["other"], before);
+  }
+});
+
 test("the hook checks each release asset's file name and label", () => {
   assert.match(hook(bash(`gh release create v1 "dist/app.tgz#${LEAKY}"`)).reason, /label of an asset of this release/);
   assert.match(hook(bash(`gh release upload v1 dist/app.tgz#${TERM}`)).reason, /label of an asset of this release/);

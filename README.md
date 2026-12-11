@@ -330,10 +330,11 @@ as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array 
 `case` statement (zsh's `case x { … }` and `;|` included) and in a function's body (`f() { … }`, `function f { … }`)
 are read where they're written, and so are those of a `$(…)` inside `${…}`, `$((…))` or `((…))`. A `cd` in a
 function's body, a case item or a `{ … }` group holds to its end, and after it the folder counts as one that isn't
-known, so a file named by a relative path there can't be read beforehand; give its full path. A `cd` in a subshell or
-a `$(…)` leaves the folder after it as it was. What a pipe or a redirection gives a compound command, and what one
-gives the next command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it
-can't read; write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
+known: a file named by a relative path there can't be read beforehand, so give its full path, and no repository's
+`.second-read.toml` applies to a post made there until a `cd` to a full path. A `cd` in a subshell or a `$(…)` leaves
+the folder after it as it was. What a pipe or a redirection gives a compound command, and what one gives the next
+command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it can't read;
+write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
 `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or with no `;` before its `do`, a
 command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob qualifiers (`*(e:…:)`), a `((…))`
 with a quote in it or whose closing parentheses aren't together, and a subshell, a substitution or a `${…}` that never
