@@ -1549,6 +1549,97 @@ test("a scoped term, email and path pass in a push to a matching remote, and are
   }
 });
 
+// An ssh in place of the real one that runs git's command on folders under `server`, so a push to git@host:path is a
+// real one, over a URL that leaves the machine.
+function fakeSsh(): { env: NodeJS.ProcessEnv; bare: (path: string) => string } {
+  const server = fresh("server");
+  const ssh = join(server, "ssh");
+  writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${server}' && eval "$last"\n`, { mode: 0o755 });
+  const bare = (path: string) => {
+    git(server, "init", "-q", "--bare", path);
+    return `git@github.com:${path}`;
+  };
+  return { env: { GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: "ssh" }, bare };
+}
+
+test("a push to a remote with a URL that doesn't match gets no scoped entry, whichever URL comes first", () => {
+  const server = fakeSsh();
+  const matching = server.bare("example-org/example.git");
+  const other = server.bare("another-org/example.git");
+  const push = (fetch: string, urls: string[]) => {
+    const dir = installed();
+    git(dir, "remote", "add", "origin", fetch);
+    for (const url of urls) git(dir, "remote", "set-url", "--add", "--push", "origin", url);
+    run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", `Works with ${TERM}.`], dir);
+    return run("git", ["push", "-q", "origin", "HEAD:refs/heads/b" + ++count], dir, "", { ...scopedEnv, ...server.env });
+  };
+  const passed = push(matching, []);
+  assert.equal(passed.status, 0, passed.stderr);
+  for (const [fetch, urls] of [[matching, [matching, other]], [matching, [other, matching]], [other, [matching]]] as const) {
+    const refused = push(fetch, [...urls]);
+    assert.notEqual(refused.status, 0, urls.join(" "));
+    assert.match(refused.stderr, /private term/);
+  }
+});
+
+test("a remote's tracking refs say what it already has only when all its URLs name one repository", () => {
+  const server = fakeSsh();
+  const one = server.bare("example-org/one.git");
+  const two = server.bare("example-org/two.git");
+  // Whether a commit the tracking refs have is checked again when it's pushed to a new branch.
+  const checked = (fetch: string, urls: string[]) => {
+    const dir = installed();
+    git(dir, "remote", "add", "origin", fetch);
+    for (const url of urls) git(dir, "remote", "set-url", "--add", "--push", "origin", url);
+    run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", `Works with ${TERM}.`], dir);
+    git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    assert.equal(run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", "Add a thing"], dir).status, 0);
+    const result = run("git", ["push", "-q", "origin", "HEAD:refs/heads/b" + ++count], dir, "", server.env);
+    assert.equal(result.status === 0, !/private term/.test(result.stderr), result.stderr);
+    return result.status !== 0;
+  };
+  assert.equal(checked(one, []), false, "one URL");
+  assert.equal(checked("https://github.com/example-org/one", [one]), false, "two URLs, one repository");
+  assert.equal(checked(one, [one, two]), true, "two push URLs");
+  assert.equal(checked(one, [two, one]), true, "two push URLs, the other way round");
+  assert.equal(checked(two, [one]), true, "another fetch URL");
+  // Folders have no host, so they're one repository only when they're one path. This config checks pushes to them.
+  const folders = [fresh("folder"), fresh("folder")] as const;
+  for (const folder of folders) git(folder, "init", "-q", "--bare");
+  assert.equal(checked(folders[0], []), false, "one folder");
+  assert.equal(checked(folders[0], [...folders]), true, "two folders");
+});
+
+test("an allowlist change the tracking refs have is refused again only when the remote's URLs name more than one repository", () => {
+  const server = fakeSsh();
+  const one = server.bare("example-org/one.git");
+  const two = server.bare("example-org/two.git");
+  for (const [urls, refused] of [[[one], false], [[one, two], true]] as const) {
+    const dir = installed();
+    git(dir, "remote", "add", "origin", one);
+    for (const url of urls) git(dir, "remote", "set-url", "--add", "--push", "origin", url);
+    assert.equal(commit(dir, "Allow a word", { ".second-read.toml": 'allowed_words = ["billing"]\n' }).status, 0);
+    git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const result = run("git", ["push", "-q", "origin", "HEAD:refs/heads/b" + ++count], dir, "", server.env);
+    assert.equal(result.status !== 0, refused, result.stderr);
+    if (refused) assert.match(result.stderr, /changes the repository's allowlist/);
+  }
+});
+
+test("an error in the guards' own config names nothing written in its blocks", () => {
+  const dir = repo();
+  for (const block of [`[["${TERM}"]]`, `[[term_exceptions]]\n${TERM} = "x"\n${TERM} = "y"`, `[[scoped_allow]]\n${TERM} = "x"`]) {
+    const own = fresh("bad-config");
+    writeFileSync(join(own, "config.toml"), `terms = ["${TERM}"]\n${block}\n`);
+    const file = join(dir, "message");
+    writeFileSync(file, "Add a thing");
+    const result = secondRead(dir, ["hook", join(dir, ".git", "hooks", "commit-msg"), file], "", { SECOND_READ_GUARD_CONFIG_DIR: own });
+    assert.equal(result.status, 2, block);
+    assert.match(result.stderr, /\[\[/);
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(TERM), block);
+  }
+});
+
 test("at commit time, and for check, a scoped entry needs every remote to match", () => {
   for (const [text, category] of SCOPED_TEXTS) {
     const dir = repo();

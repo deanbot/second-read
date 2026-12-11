@@ -867,17 +867,14 @@ test("the hook applies a scoped entry to the repository a post goes to, when it 
   const cases: [object, string, boolean][] = [
     [bash(`git commit -m "${LEAKY}"`), matching, false],
     [bash(`git commit -m "${LEAKY}"`), other, true],
-    [bash(`cd ${matching} && git commit -m "${LEAKY}"`), other, false],
-    [bash(`cd ${other} && git commit -m "${LEAKY}"`), matching, true],
-    [bash(`git remote set-url origin x; git commit -m "${LEAKY}"`), matching, true],
-    // After a cd in a group, the folder isn't known.
-    [bash(`{ cd ${matching}; }; gh pr create -t T -b "${LEAKY}"`), matching, true],
-    [bash(`gh pr create -t T -b "${LEAKY}"`), matching, false],
-    [bash(`gh pr create -t T -b "${LEAKY}"`), other, true],
+    [bash(`git -C ${matching} commit -m "${LEAKY}"`), other, false],
+    [bash(`cd ${matching} && git commit -m "${LEAKY}"`), matching, true],
+    [bash(`gh issue create -t T -b "${LEAKY}" -R github.com/example-org/example`), other, false],
+    [bash(`gh issue create -t T -b "${LEAKY}" -R github.com/another-org/example`), matching, true],
+    [bash(`gh pr create -t T -b "${LEAKY}"`), matching, true],
+    [bash(`gh pr comment https://github.com/example-org/example/pull/4 -b "${LEAKY}"`), other, false],
     [bash(`gh api repos/example-org/example/issues -f title="${LEAKY}"`), other, false],
     [bash(`gh api repos/another-org/example/issues -f title="${LEAKY}"`), matching, true],
-    // Each post in a call is checked for its own repository.
-    [bash(`gh issue comment 1 -R example-org/example -b "${LEAKY}"; gh issue comment 1 -R another-org/x -b "${LEAKY}"`), matching, true],
     [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "example-org", repo: "example", title: LEAKY } }, other, false],
     [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "another-org", repo: "example", title: LEAKY } }, matching, true],
   ];

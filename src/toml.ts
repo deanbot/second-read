@@ -15,16 +15,20 @@ export class TomlError extends Error {
   }
 }
 
-export function parseToml(source: string): TomlDocument {
-  return new Parser(source).document();
+// `blocks` names the [[blocks]] the file may hold. An error in one never holds what's written there, a name or a key,
+// since that can be what the file keeps private.
+export function parseToml(source: string, blocks: string[] = []): TomlDocument {
+  return new Parser(source, blocks).document();
 }
 
 class Parser {
   private s: string;
   private i = 0;
   private line = 1;
+  private allowed: string[];
 
-  constructor(source: string) {
+  constructor(source: string, allowed: string[]) {
+    this.allowed = allowed;
     this.s = source.replace(/^﻿/, "");
   }
 
@@ -33,6 +37,7 @@ class Parser {
     const blocks = new Map<string, TomlBlock[]>();
     // What the next key belongs to: the file, or after a header, its block, to the next header.
     let table: TomlDocument | TomlBlock = out;
+    let place = "";
     for (;;) {
       this.skipBlankLines();
       if (this.done()) return out;
@@ -48,6 +53,7 @@ class Parser {
         }
         list.push(block);
         table = block;
+        place = `[[${name}]] block ${list.length}`;
         continue;
       }
       const keyLine = this.line;
@@ -56,7 +62,9 @@ class Parser {
       this.expect("=");
       this.skipSpace();
       const value = this.value();
-      if (Object.hasOwn(table, key)) throw new TomlError(`"${key}" is set more than once`, keyLine);
+      if (Object.hasOwn(table, key)) {
+        throw new TomlError(place ? `${place} sets a key more than once` : `"${key}" is set more than once`, keyLine);
+      }
       table[key] = value;
       this.endLine();
     }
@@ -66,7 +74,12 @@ class Parser {
     if (!this.s.startsWith("[[", this.i)) throw this.error("[tables] aren't supported; only [[name]] blocks are");
     this.i += 2;
     this.skipSpace();
+    const line = this.line;
     const name = this.key();
+    if (!this.allowed.includes(name)) {
+      const known = this.allowed.map((block) => `[[${block}]]`).join(" and ");
+      throw new TomlError(`a [[block]] it doesn't know${known && `; it knows ${known}`}`, line);
+    }
     this.skipSpace();
     this.expect("]");
     this.expect("]");

@@ -403,10 +403,9 @@ function allowLists(values: TomlDocument, path: string, extra: string[]): Allowl
 function stringList(values: TomlDocument, key: string, path: string): string[] {
   const value = values[key];
   if (value === undefined) return [];
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
-    throw new ConfigError(`${path}: "${key}" must be an array of strings`);
-  }
-  return value;
+  if (!Array.isArray(value)) throw new ConfigError(`${path}: "${key}" must be an array of strings`);
+  // Only SCOPE_KEYS can hold blocks, and no list is under one.
+  return value as string[];
 }
 
 function parseFile(path: string): TomlDocument {
@@ -415,7 +414,7 @@ function parseFile(path: string): TomlDocument {
 
 function parseText(source: string, path: string): TomlDocument {
   try {
-    return parseToml(source);
+    return parseToml(source, SCOPE_KEYS);
   } catch (e) {
     throw new ConfigError(`${path}: ${(e as Error).message}`);
   }

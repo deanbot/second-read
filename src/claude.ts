@@ -28,7 +28,7 @@ export interface Post {
   // A message git commit or git tag makes in the repository at `cwd`, which a repository whose remotes never leave
   // the machine checks when it's pushed rather than now.
   message?: boolean;
-  // The repositories the post goes to, when that can be told. One named by the folder is read at `cwd`.
+  // The repository the post goes to, when the call says so beyond doubt: for an entry scoped to named repositories.
   to?: Destination;
   // For a command behind a wrapper option it can't read past, the wrapper and the option as written.
   unreadWrapper?: { wrapper: string; option: string };
@@ -48,33 +48,20 @@ export interface Post {
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
 export function bashPosts(command: string, cwd: string, home: string): Post[] {
-  const state: State = { steered: false };
+  const state = { steered: false };
   const posts = scriptPosts(command, cwd, home, { texts: new Map() }, state);
   // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
   // or change its remotes first has every message checked now.
   if (state.steered) for (const post of posts) delete post.message;
-  // Nor does it know then where a post goes that doesn't name its repository in full.
-  for (const post of posts) {
-    if (post.to === undefined) continue;
-    const moved =
-      "from" in post.to
-        ? state.steered || post.unsure || state.redirected
-        : state.redirected && post.to.repos.some(isHostless);
-    if (moved) delete post.to;
-  }
+  // Anything beside the one command could change where it posts, so then no post's destination is taken as known.
+  if (!LITERAL_COMMAND.test(command)) for (const post of posts) delete post.to;
   return posts;
 }
 
-interface State {
-  // Whether the command could point git elsewhere or change the repository's remotes.
-  steered: boolean;
-  // Whether it could change which repository or host gh takes by default.
-  redirected?: boolean;
-}
-
-// The variables that choose gh's repository and host, or the git config that says where a remote is, wherever a script
-// names one other than to read it.
-const GH_VARIABLES = /(?<!\$|\$\{)\b(?:GH_(?:REPO|HOST|CONFIG_DIR)|GIT_\w+|HOME|XDG_CONFIG_HOME)\b/;
+// A call that's one gh or git command and nothing else, its words written out: bare characters no shell reads as
+// syntax, '…', or "…" with nothing in it for the shell to fill in.
+const LITERAL_COMMAND =
+  /^\s*(?:gh|git)(?:[ \t]+(?!=)(?:[\w@%+=:,./-]|'[^']*'|"(?:[^"$`\\]|\\["$`\\])*")+)+\s*$/;
 
 // The hook runs before the command does, so a file the command writes on its way to posting it is read from the
 // command, never from disk, where it may not exist yet or may hold an older text.
@@ -93,8 +80,7 @@ const EXPORTS = new Set(["export", "declare", "typeset", "local", "readonly"]);
 // git commands that set up or change a repository's remotes, or which repository a later command uses.
 const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "worktree"]);
 
-function scriptPosts(script: string, cwd: string, home: string, written: Written, state: State): Post[] {
-  if (GH_VARIABLES.test(script)) state.redirected = true;
+function scriptPosts(script: string, cwd: string, home: string, written: Written, state: { steered: boolean }): Post[] {
   const posts: Post[] = [];
   // The folder in effect in the script, and in each compound command that changes it, with whether it's surely the one
   // the shell is in. After a subshell or a substitution the folder is the one before it. After a cd in a group, a case
@@ -129,9 +115,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       posts.push({ where: "this command", kind: "commit", text: unknown(syntax), cwd: dir, unreadSyntax: syntax });
       continue;
     }
-    const out: Unwrapped = { patterns: [] };
+    const out = { patterns: [] as Pattern[] };
     const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
-    if (out.environment) state.redirected = true;
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     // Beside args, whether each is a glob or a brace expansion.
@@ -178,8 +163,6 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (words[0] === UNREAD_NAME) {
       posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      // gh repo set-default, clone, fork and others change the remotes or the saved default.
-      if (args.find((a) => !a.startsWith("-")) === "repo") state.redirected = true;
       const found = ghPosts(args, stdin, dir, files).map((post) => (sure ? post : { ...post, unsure: true }));
       const word = ghPattern(args, argPatterns, found.length > 0);
       posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
@@ -459,7 +442,7 @@ function shellPosts(
   dir: string,
   home: string,
   written: Written,
-  state: State,
+  state: { steered: boolean },
 ): Post[] {
   if (candidates === undefined) {
     // A shell the parser doesn't read is left alone only when it's given a script file, and nothing else.
@@ -474,7 +457,7 @@ function shellPosts(
   }
   const scan = scanShells(candidates, args, expands);
   if (scan.unread !== undefined) return [unreadShell(shell, scan.unread, dir)];
-  if (scan.startup) state.steered = state.redirected = true;
+  if (scan.startup) state.steered = true;
   const i = scan.at;
   if (scan.command) {
     const script = args[i];
@@ -507,7 +490,7 @@ function sourcePosts(
   dir: string,
   home: string,
   written: Written,
-  state: State,
+  state: { steered: boolean },
 ): Post[] {
   const file = args[0];
   if (file === undefined) return [];
@@ -524,7 +507,7 @@ function sourcePosts(
   return [unreadInput(called, dir, state)];
 }
 
-function unreadInput(shell: string, dir: string, state: State): Post {
+function unreadInput(shell: string, dir: string, state: { steered: boolean }): Post {
   state.steered = true;
   return { where: "this command", kind: "commit", text: unknown("the script it reads"), cwd: dir, unreadInput: shell };
 }
@@ -546,7 +529,7 @@ function innerPosts(
   dir: string,
   home: string,
   written: Written,
-  state: State,
+  state: { steered: boolean },
 ): Post[] {
   if (script.includes(UNKNOWN)) {
     state.steered = true;
@@ -682,24 +665,18 @@ const WRAPPERS: Record<string, Options> = {
   watch: WATCH,
 };
 
-interface Unwrapped {
-  patterns: Pattern[];
-  environment?: boolean;
-}
-
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
 // doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
 // called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
 // sudo -R, and sudo -i's login shell, which starts in the target's home. `patterns` says, beside words, which are a
 // glob or a brace expansion: the shell turns one into the names it matches, so a command word, or a word between a
 // wrapper and its command, that is one is read as a name the shell fills in.
-// `out.patterns` is set to those of the words returned, for a command read past its wrappers, and `out.environment`
-// when a wrapper may give the command an environment of its own: another user's, or an emptied one.
+// `out.patterns` is set to those of the words returned, for a command read past its wrappers.
 function unwrap(
   words: string[],
   moved: () => void = () => {},
   patterns: Pattern[] = [],
-  out: Unwrapped = { patterns: [] },
+  out: { patterns: Pattern[] } = { patterns: [] },
 ): string[] {
   let i = 0;
   for (;;) {
@@ -716,8 +693,6 @@ function unwrap(
       out.patterns = patterns.slice(i);
       return words.slice(i);
     }
-    if (name === "sudo" || name === "doas") out.environment = true;
-    if ((name === "env" || name === "exec") && words[i + 1]?.startsWith("-")) out.environment = true;
     let replace: string | undefined;
     let split = false;
     let shell: string | undefined;
@@ -891,7 +866,9 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
   if (args[0] === "api") return ghApiPosts(args.slice(1), reader(stdin, dir, written), dir);
   const post = parseGh(args);
   if (!post) return [];
-  const to = post.to === undefined ? {} : { to: post.to };
+  // Only a repository the command names once, with its host, is sure: gh could take any other from its environment.
+  const repos = post.to !== undefined && "repos" in post.to ? post.to.repos : [];
+  const to = repos.length === 1 && !isHostless(repos[0]!) ? { to: { repos } } : {};
   // gh expands a glob among a release's assets only when it runs, past files the command may make first.
   return [
     ...postNames(post, (pattern) => [unknown(pattern)]).map(([where, text]) => ({
@@ -917,16 +894,15 @@ function ghPosts(args: string[], stdin: Stdin | undefined, dir: string, written:
 const GH_API_VALUE_FLAGS = new Set(["-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q",
   "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache", "--input"]);
 
-// Where a gh api request goes, for the endpoints whose text stays in the repository they name. With gh's placeholders,
-// it's the repository gh picks. An endpoint the server could read as another one isn't clear.
+// Where a gh api request goes, for the endpoints whose text stays in the repository they name. An endpoint the server
+// could read as another one isn't clear.
 const API_REPO =
-  /^\/?repos\/([^/]+)\/([^/]+)\/(?:issues|pulls|comments|commits|releases|labels|milestones|git|contents)(?:[/?]|$)/;
+  /^\/?repos\/([^/]+\/[^/]+)\/(?:issues|pulls|comments|commits|releases|labels|milestones|git|contents)(?:[/?]|$)/;
 
-function apiDestination(endpoint: string, hostname: string | undefined): Destination | undefined {
-  const [, owner, repo] = API_REPO.exec(endpoint) ?? [];
-  if (owner === undefined || /\.\.|\/\/|[%#\\]/.test(endpoint)) return undefined;
-  if (owner === "{owner}" && repo === "{repo}") return hostname === undefined ? { from: "gh" } : undefined;
-  return { repos: [`${hostname === undefined ? "" : `${hostname}/`}${owner}/${repo}`] };
+function apiDestination(endpoint: string, hostname: string | undefined): { to?: Destination } {
+  const repo = API_REPO.exec(endpoint)?.[1];
+  if (repo === undefined || /\.\.|\/\/|[%#\\]/.test(endpoint)) return {};
+  return { to: { repos: [hostname === undefined ? repo : `${hostname}/${repo}`] } };
 }
 
 // gh api sends its fields, or the --input file, and switches to POST when it has either. A GraphQL query that
@@ -996,8 +972,7 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
     if (json !== undefined) for (const [path, leaf] of leaves(json)) entry(`${path} in `, leaf);
   }
   const to = apiDestination(endpoint ?? "", hostname);
-  const at = { cwd: dir, ...(to === undefined ? {} : { to }) };
-  return texts.map(([where, text, label]) => ({ where, label, kind, text, ...at }));
+  return texts.map(([where, text, label]) => ({ where, label, kind, text, cwd: dir, ...to }));
 }
 
 function apiKind(endpoint: string): Kind {
@@ -1066,7 +1041,7 @@ function gitPosts(
   stdin: Stdin | undefined,
   cwd: string,
   written: Written,
-  state: State,
+  state: { steered: boolean },
 ): Post[] {
   let dir = cwd;
   let files = written;
@@ -1175,6 +1150,16 @@ export function isGithubTool(name: string): boolean {
   return name.startsWith("mcp__") && /github/i.test(name);
 }
 
+// The GitHub tools whose text stays in the repository they're given: the ones for issues, pull requests, comments,
+// reviews and releases, by name, in lower case and without separators.
+const SCOPED_TOOLS = new Set([
+  "createissue", "updateissue", "issuewrite", "addissuecomment", "createpullrequest", "updatepullrequest",
+  "mergepullrequest", "pullrequestreviewwrite", "createpullrequestreview", "creatependingpullrequestreview",
+  "createandsubmitpullrequestreview", "submitpendingpullrequestreview", "addpullrequestreviewcomment",
+  "addpullrequestreviewcommenttopendingreview", "addcommenttopendingreview", "addreplytopullrequestcomment",
+  "createrelease", "updaterelease",
+]);
+
 // Every string a GitHub tool is given, but for tools that only read. A file's contents are checked as the lines a
 // push would add to it.
 export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] {
@@ -1206,8 +1191,8 @@ export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] 
   };
   walk(input, "");
   const { owner, repo } = (input ?? {}) as Record<string, unknown>;
-  // A tool for repositories or gists themselves can post elsewhere than the repository it's given.
-  if (typeof owner === "string" && typeof repo === "string" && !nested && !/fork|repositor|gist|transfer/.test(tool)) {
+  const scoped = SCOPED_TOOLS.has(tool.toLowerCase().replace(/[-_]/g, ""));
+  if (scoped && !nested && typeof owner === "string" && typeof repo === "string") {
     for (const post of posts) post.to = { repos: [`github.com/${owner}/${repo}`] };
   }
   return posts;

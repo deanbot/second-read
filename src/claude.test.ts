@@ -1029,82 +1029,87 @@ test("mcpPosts reads a file's contents as the lines it adds, under its path", ()
   );
 });
 
-test("a post says which repository it goes to, when that can be told", () => {
+test("a post says which repository it goes to only in a call that's one command, its words written out", () => {
   const to = (command: string) => {
     const posts = bashPosts(command, repo, home);
     assert.ok(posts.length > 0, command);
-    return posts.at(-1)!.to;
+    return posts.map((p) => p.to).find((t) => t !== undefined);
   };
   const git = { from: "git" };
-  const gh = { from: "gh" };
-  const named = { repos: ["example-org/example"] };
   const full = { repos: ["github.com/example-org/example"] };
-  const cases: [string, object | undefined][] = [
+  const url = "https://github.com/example-org/example";
+  const known: [string, object][] = [
     ["git commit -m M", git],
+    [`git commit -am 'It costs $5, a \`b\` and (c) | d\n\nBody; more.' -m "A \\"quoted\\" \\$x"`, git],
     ["git tag -a v1 -m M", git],
-    ["cd /elsewhere && git commit -m M", git],
     ["git -C /elsewhere commit -m M", git],
-    ["gh pr create -t T -b B", gh],
-    ["gh release create v1", gh],
-    ["gh issue comment 4 -b B -R example-org/example", named],
-    ["gh api repos/example-org/example/issues -f title=T", named],
-    ["gh api /repos/example-org/example/pulls/4/comments -f body=B", named],
+    ["gh issue comment 4 -b B -R github.com/example-org/example", full],
+    ["gh pr create --title 'A title' --body=B --repo=github.com/example-org/example", full],
+    [`gh issue create -t T -R ${url}`, { repos: [url] }],
+    [`gh pr comment ${url}/pull/4 -b B`, { repos: [url] }],
+    ["  gh release create v1 -R github.com/example-org/example\n", full],
+    ["gh api repos/example-org/example/issues -f title=T", { repos: ["example-org/example"] }],
+    ["gh api /repos/example-org/example/pulls/4/comments -f 'body=B c'", { repos: ["example-org/example"] }],
     ["gh api --hostname github.com repos/example-org/example/issues/4 -X PATCH -f body=B", full],
-    ["gh api 'repos/{owner}/{repo}/issues' -f title=T", gh],
-    // What could change the repository first leaves only a post that names its own.
-    ["git remote add x y; git commit -m M", undefined],
-    ["git commit -m M; git remote add x y", undefined],
-    ["git remote add x y; gh pr create -t T", undefined],
-    ["git -c remote.origin.url=x commit -m M", undefined],
-    ["GIT_DIR=x gh pr create -t T", undefined],
-    ['cd "$X"; gh pr create -t T', undefined],
-    ["{ cd /elsewhere; }; gh pr create -t T", undefined],
-    ['cd "$X"; gh issue create -t T -R example-org/example', named],
-    ["GH_REPO=a/b gh pr create -t T", undefined],
-    ["export GH_REPO=a/b; gh pr create -t T", undefined],
-    ["unset GH_REPO; gh pr create -t T", undefined],
-    ["bash -c 'GH_REPO=a/b gh pr create -t T'", undefined],
-    ["gh repo set-default a/b; gh pr create -t T", undefined],
-    ["HOME=/elsewhere gh pr create -t T", undefined],
-    ["export XDG_CONFIG_HOME=/elsewhere; gh pr create -t T", undefined],
-    ["unset GIT_DIR; gh pr create -t T", undefined],
-    ['ls "$HOME" "${HOME}/x"; gh pr create -t T', gh],
-    ["sudo -u someone gh pr create -t T", undefined],
-    ["doas gh pr create -t T", undefined],
-    ["env -i gh pr create -t T", undefined],
-    ["exec -c gh pr create -t T", undefined],
-    ["env X=1 gh pr create -t T", gh],
-    ["time gh pr create -t T", gh],
-    ["sudo gh issue create -t T -R example-org/example", undefined],
-    ["sudo gh issue create -t T -R github.com/example-org/example", full],
-    ["bash -lc 'gh issue create -t T -R example-org/example'", undefined],
-    ["bash -c 'gh issue create -t T -R example-org/example'", named],
-    ["GH_HOST=example.com gh issue create -t T -R example-org/example", undefined],
-    ["GH_HOST=example.com gh issue create -t T -R github.com/example-org/example", full],
-    // Other posts have no repository, or one that isn't clear.
-    ["gh gist create -d D - <<< x", undefined],
-    ["gh repo edit -d D", undefined],
-    ["gh api graphql -f query='mutation { x }'", undefined],
-    ["gh api repos/example-org/example/forks -f name=N", undefined],
-    ["gh api repos/example-org/example -X PATCH -f description=D", undefined],
-    ["gh api repos/example-org/example/issues/../../../a/b/issues -f title=T", undefined],
-    ["gh api repos/example-org/example/issues/%2e%2e -f title=T", undefined],
-    ["gh api orgs/example-org/example/issues -f title=T", undefined],
-    ["gh api 'repos/{owner}/{repo}/issues' --hostname example.com -f title=T", undefined],
   ];
-  for (const [command, expected] of cases) assert.deepEqual(to(command), expected, command);
+  for (const [command, expected] of known) assert.deepEqual(to(command), expected, command);
+
+  const NAMED = `gh issue comment 4 -b B -R github.com/example-org/example`;
+  const unclear = [
+    // The repository isn't named in full, or is named twice.
+    "gh pr create -t T -b B",
+    "gh issue comment 4 -b B -R example-org/example",
+    `gh pr comment ${url}/pull/4 -b B -R github.com/example-org/example`,
+    `gh issue edit ${url}/issues/4 ${url}/issues/5 -t T`,
+    // A part the shell fills in.
+    `gh pr comment "$URL" -b B`,
+    `${NAMED} $FLAGS`,
+    `${NAMED} --label "$(cat label)"`,
+    `${NAMED} --label \`cat label\``,
+    "gh api repos/example-org/example/issues/$N/comments -f body=B",
+    `${NAMED} =git`,
+    `${NAMED} ~/x`,
+    // Another command beside it, or a part of one.
+    ...[
+      "cd /elsewhere && X", "cd /elsewhere; X", "cd /elsewhere\nX", "cd /elsewhere & X", "cd /elsewhere | X",
+      "false || cd /elsewhere; X", "if true; then cd /elsewhere; fi; X", "pushd -n /elsewhere; X", "{ X; }", "(X)",
+      "! X", "X &", "X | cat", "X > out", "X 2>&1", "X < in", "X; true", "X\ntrue", "source .env; X", ". .env; X",
+      'export "$(cat .env)"; X', "export GH_HOST=example.com; X", "read GH_HOST; X", "set -a; X", "./setup.sh; X",
+      "gh() { command gh; }; X", "echo x > .git/config; X", "echo x | tee .git/config; X", "gh config set a b; X",
+      "gh auth switch; X", "git remote add x y; X", "git add -A && X", "GH_HOST=example.com X", "HOME=/elsewhere X",
+      "env X", "sudo X", "time X", "command X", "echo 4 | xargs X", "for x in a; do X; done", "bash -c 'X'", "eval 'X'",
+    ].flatMap((form) => [form.replace("X", () => NAMED), form.replace("X", () => "git commit -m M")]),
+    "git -c remote.origin.url=x commit -m M",
+    "git --git-dir=/elsewhere commit -m M",
+    // Posts with no repository, or an endpoint that isn't clear.
+    "gh gist create -d D -",
+    "gh repo edit github.com/example-org/example -d D",
+    "gh api graphql -f 'query=mutation { x }'",
+    "gh api 'repos/{owner}/{repo}/../x/issues' -f title=T",
+    "gh api repos/example-org/example/forks -f name=N",
+    "gh api repos/example-org/example -X PATCH -f description=D",
+    "gh api repos/example-org/example/issues/../../../a/b/issues -f title=T",
+    "gh api repos/example-org/example/issues/%2e%2e -f title=T",
+    "gh api repos/example-org/example//issues -f title=T",
+    "gh api orgs/example-org/example/issues -f title=T",
+  ];
+  for (const command of unclear) assert.equal(to(command), undefined, command);
 });
 
-test("a GitHub tool's post goes to the owner and repo it's given, unless it's for repositories themselves", () => {
+test("a GitHub tool's post goes to the owner and repo it's given, for the tools whose text stays there", () => {
   const to = (tool: string, input: object) => mcpPosts(`mcp__github__${tool}`, input, repo)[0]!.to;
   const at = { owner: "example-org", repo: "example" };
   const full = { repos: ["github.com/example-org/example"] };
-  assert.deepEqual(to("create_issue", { ...at, title: "T" }), full);
-  assert.deepEqual(to("push_files", { ...at, files: [{ path: "a", content: "b" }] }), full);
+  for (const tool of ["create_issue", "createIssue", "add_issue_comment", "create_pull_request", "create_release", "pull_request_review_write"]) {
+    assert.deepEqual(to(tool, { ...at, title: "T" }), full, tool);
+  }
   assert.equal(to("create_issue", { owner: "example-org", title: "T" }), undefined);
   assert.equal(to("create_issue", { ...at, owner: 1, title: "T" }), undefined);
   assert.equal(to("create_issue", { ...at, title: "T", issues: [{ repo: "another" }] }), undefined);
-  for (const tool of ["fork_repository", "create_repository", "create_gist", "transfer_issue"]) {
+  for (const tool of [
+    "fork_repository", "create_repository", "createRepository", "createRepositoryUsingTemplate", "create_gist",
+    "createGist", "transfer_issue", "transferIssue", "forkRepository", "push_files", "a_tool_not_listed",
+  ]) {
     assert.equal(to(tool, { ...at, title: "T" }), undefined, tool);
   }
 });

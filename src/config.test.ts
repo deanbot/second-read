@@ -351,8 +351,11 @@ test("a block for named repositories that can't be read is an error, which names
     [allow(`${remotes}\nemails = "x@top-secret.example"`), /"emails" must be an array of strings/],
     ['term_exceptions = ["top-secret"]', /write "term_exceptions" as \[\[term_exceptions\]\] blocks/],
     ["scoped_allow = true", /write "scoped_allow" as/],
-    ["[[allowed_words]]", /"allowed_words" must be an array of strings/],
-    ["[[top]]", /unknown key "top"/],
+    ["[[allowed_words]]", /line 2: a \[\[block\]\] it doesn't know/],
+    ["[[top-secret]]", /line 2: a \[\[block\]\] it doesn't know/],
+    ['[["top-secret"]]', /line 2: a \[\[block\]\] it doesn't know/],
+    [term(`top-secret = "x"\n${remotes}`), /block 1 has a key other than/],
+    [term('"top-secret" = "x"\n"top-secret" = "y"'), /line 4: \[\[term_exceptions\]\] block 1 sets a key more than once/],
   ];
   for (const path of ["~", "~/.tool/..", "/tmp", "/var"]) {
     cases.push([allow(`${remotes}\npaths = ["~/.config/a", "${path}"]`), /block 1: one of its paths takes in the whole home folder/]);
@@ -364,8 +367,6 @@ test("a block for named repositories that can't be read is an error, which names
       text,
     );
   }
-  // A list can't be written as blocks.
-  assert.throws(() => loadUserConfig(write("scoped-bad/config.toml", "[[terms]]\n")), /"terms" must be an array/);
 });
 
 test("a remote glob is host/owner/repo, with some of the owner or repository written out", () => {

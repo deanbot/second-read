@@ -59,7 +59,7 @@ import {
   uninstallHooks,
   uninstallManaged,
 } from "./git.ts";
-import { type Destination, destinationNames, remoteName } from "./remotes.ts";
+import { type Destination, destinationNames, pushTarget } from "./remotes.ts";
 import { UNKNOWN } from "./shell.ts";
 
 export interface Io {
@@ -303,8 +303,9 @@ async function checkHook(
   hookPath: string,
   gitArgs: string[],
 ): Promise<number> {
-  // A push goes to the URL git gives the hook. A commit can go to any of the repository's remotes later.
-  const to = name === "pre-push" ? () => [remoteName(gitArgs[1] ?? "")] : namesFor(io, { from: "git" });
+  // A commit can go to any of the repository's remotes later, and a push to any URL of its own.
+  const target = name === "pre-push" ? pushTarget(gitArgs[0] ?? "", gitArgs[1] ?? "", io.cwd, io.env) : undefined;
+  const to = target ? () => target.names : namesFor(io, { from: "git" });
   const { identity, rules, exemptFiles, checkLocalCommits } = loadRules(io, io.cwd, guard.file, to);
   const exempt = exemptMatcher(exemptFiles);
   let input: Buffer | undefined;
@@ -337,7 +338,7 @@ async function checkHook(
       found.names.push(ref);
     }
     const tagRefs = new Set(range.refs.filter((r) => r.kind === "tag").map((r) => r.name));
-    await readPushed(range, gitArgs[0] ?? "", io.cwd, io.env, (pushed) => {
+    await readPushed(range, target?.tracked, io.cwd, io.env, (pushed) => {
       // An annotated tag holds its own name, which goes with it whatever the ref is called. Either way the fix is
       // a new tag: rewriting it with git tag -f keeps the name.
       if (pushed.kind === "tag" && tagRefs.has(pushed.commit)) {
@@ -359,7 +360,7 @@ async function checkHook(
       if (pushed.kind === "tag") found.tags.add(pushed.commit);
       else found.commits++;
     });
-    changes = unreviewed(allowlistChanges(range, gitArgs[0] ?? "", io.cwd, io.env), io.env[ALLOWLIST_REVIEWED]);
+    changes = unreviewed(allowlistChanges(range, target?.tracked, io.cwd, io.env), io.env[ALLOWLIST_REVIEWED]);
   }
   sections = sections.filter((s) => s.findings.length > 0);
   if (sections.length > 0) {

@@ -188,24 +188,30 @@ either, and still can't name an excepted term.
 
 An entry applies only when every repository the text can reach matches one block's `remotes`:
 
-- **A push:** the URL it goes to.
+- **A push:** the URL it goes to, and every other fetch and push URL of the remote it names.
 - **A commit or tag message, and `second-read check`:** every fetch and push URL of every remote. With no remote yet,
   or one that's a folder, nothing is let through.
-- **A `gh` post, in the shim and the plugin:** the repository the command names, with `--repo`, an issue's or pull
-  request's URL, or a `gh api repos/<owner>/<repo>/…` endpoint. One named without its host is on `GH_HOST`, or else
-  `github.com`. When it names none, `GH_REPO`, or else every remote and the default `gh repo set-default` saved.
-- **A GitHub tool's post, in the plugin:** the `owner` and `repo` it's given, on `github.com`.
+- **A `gh` post, in the shim:** the repository `--repo` or an issue's or pull request's URL names; one without its
+  host is on `GH_HOST`, or else `github.com`. When the command names none, `GH_REPO`, or else every remote and the
+  default `gh repo set-default` saved.
+- **A call in the plugin:** one that's a single `gh` or `git` command, its words written out, and nothing else: no `cd`,
+  variable, `$(…)`, glob, pipe, redirection, wrapper or second command. A `git commit` or `git tag` goes by every
+  remote, as above. A `gh` post has to name its repository once, with its host (`--repo github.com/<owner>/<repo>`, or
+  an issue's or pull request's URL), or be a `gh api repos/<owner>/<repo>/…` call.
+- **A GitHub tool's post, in the plugin:** the `owner` and `repo` it's given, on `github.com`, for the tools for issues,
+  pull requests, comments, reviews and releases.
 
-Anything else is checked as usual: gists, `gh repo`, GraphQL, other `gh api` endpoints, and in the plugin, a call that
-could change the folder, the remotes, git's or `gh`'s config, or `gh`'s default repository before the post is made.
+Anything else is checked as usual, such as gists, `gh repo`, GraphQL and other `gh api` endpoints.
 
-Three limits:
+Some limits:
 
 - `pre-push` checks only commits the remote doesn't have yet, going by the branches git last saw there. To point a
   remote at another repository, remove it and add it again (`git remote remove`, then `git remote add`) rather than use
   `git remote set-url`, which keeps the old repository's branches.
 - `gh` logged in to a single host other than `github.com` takes that host by default, which isn't read: set
   `GH_HOST`, or write the host in `--repo`.
+- The plugin reads `GH_HOST` from the environment Claude Code runs it in. One set only in a shell's startup file isn't
+  seen.
 - The plugin's model check doesn't read these blocks, so it can still refuse a post that names a private project.
 
 ## The guards
@@ -225,6 +231,9 @@ second-read shim install     # writes a gh shim, and says which folder to put ah
   back. It also refuses a push that changes a `.second-read.toml`, and prints an id for each change: the new version's
   blob, or the commit that deletes the file. Once you've read the change, push again with
   `SECOND_READ_ALLOWLIST_REVIEWED="<id>"`. An id covers only that change, so a later one is refused again.
+  Which commits the remote already has comes from what git last saw on it: the old tip of each branch pushed, and the
+  remote's tracking refs. Those refs are used only when every fetch and push URL of the remote names one repository
+  (the same host, owner and repository). Otherwise every commit the push sends is checked.
 - **The `gh` shim** checks `--title`, `--body`, `--body-file` and a body read from stdin, for `gh issue` and
   `gh pr` `create`, `edit` and `comment`, and `gh pr review`. It also checks the `--comment` that `close` and
   `reopen` leave, and the `--subject`, body and `--author-email` of `gh pr merge`'s merge commit. It checks a

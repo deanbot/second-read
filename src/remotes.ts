@@ -1,6 +1,6 @@
 // Which repositories a text goes to, as "host/owner/repo" names the user's scoped entries are matched against. A
 // name that's undefined is a place that can't be told, which no entry matches, so the text is checked as usual.
-import { git, remoteUrls } from "./git.ts";
+import { git, remoteList, remoteUrls, urlsOf } from "./git.ts";
 
 // Where a post goes: the repositories it names, each as "[host/]owner/repo" or a URL; or, when it names none, any
 // remote of the repository it's made in ("git"), or whichever repository gh picks there ("gh").
@@ -36,6 +36,25 @@ export function isHostless(repo: string): boolean {
 function repoName(repo: string, env: NodeJS.ProcessEnv): string | undefined {
   if (isHostless(repo)) return remoteName(`https://${env.GH_HOST || "github.com"}/${repo}`);
   return remoteName(/^[^/:@]+\/[^/]+\/[^/]+$/.test(repo) ? `https://${repo}` : repo);
+}
+
+// What a push to `url` can reach, from the name and URL git gives pre-push. A remote's tracking refs are one set
+// whichever of its URLs was fetched from or pushed to, so every URL of the remote counts, and the refs say what's
+// already there (`tracked`) only when those all name one repository.
+export function pushTarget(
+  remote: string,
+  url: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): { names: (string | undefined)[]; tracked: string | undefined } {
+  try {
+    if (!remoteList(cwd, env).includes(remote)) return { names: [remoteName(url)], tracked: undefined };
+    const urls = [url, ...urlsOf(remote, cwd, env)];
+    const places = new Set(urls.map((u) => remoteName(u) ?? u));
+    return { names: urls.map(remoteName), tracked: places.size === 1 ? remote : undefined };
+  } catch {
+    return { names: [], tracked: undefined };
+  }
 }
 
 // Every repository a post may reach. None when git can't answer or there's no remote, which no entry matches either.
