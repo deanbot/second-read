@@ -177,6 +177,8 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     hook(bash(`bash =(echo 'git commit -m M')`)).reason,
     /it can't find the script `bash =\(echo 'git commit -m M'\)` runs/,
   );
+  assert.equal(hook(bash(`git commit -m =ls`)).denied, true);
+  assert.equal(hook(bash(`git commit -m '=ls'`)).denied, false);
   assert.match(hook(bash(`=$G commit -m "${CLEAN}"`)).reason, /the command name `=\$G` is filled in by the shell/);
   for (const command of [
     `zsh -O -c 'git commit -m "${LEAKY}"'`,

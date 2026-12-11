@@ -37,8 +37,7 @@ export function parseShell(source: string): SimpleCommand[] {
 // printf with a plain format.
 export function output(command: SimpleCommand): string | undefined {
   const [written, ...args] = command.words;
-  // zsh runs =echo as echo.
-  const name = written?.replace(/^=(?=.)/, "");
+  const name = written === undefined ? undefined : (equalsName(written) ?? written);
   if ((name === "cat" && args.every((a) => a === "-")) || name === "tee") {
     return command.stdin && "text" in command.stdin ? command.stdin.text : undefined;
   }
@@ -70,6 +69,12 @@ export function output(command: SimpleCommand): string | undefined {
 
 export function unknown(source: string): string {
   return UNKNOWN + source + UNKNOWN_END;
+}
+
+// zsh replaces a word that starts with an unquoted =, as in =git, with the full path of the command it names, so the
+// parser reads the word as text the shell fills in. As a command's name it's that command: the name without its =.
+export function equalsName(word: string): string | undefined {
+  return /^\u{E000}=([^()\u{E000}\u{E001}]+)\u{E001}$/u.exec(word)?.[1];
 }
 
 const META = new Set([" ", "\t", "\n", ";", "&", "|", "<", ">", "(", ")"]);
@@ -238,6 +243,7 @@ class Parser {
     let text = "";
     let quoted = false;
     let expands = false;
+    const equals = s[this.i] === "=";
     while (this.i < s.length) {
       const c = s[this.i]!;
       if (META.has(c)) break;
@@ -271,6 +277,8 @@ class Parser {
         this.i++;
       }
     }
+    // See equalsName. A lone = is left as it is.
+    if (equals && text.length > 1) text = unknown(text);
     return { text, quoted, expands };
   }
 

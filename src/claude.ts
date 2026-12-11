@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
-import { LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
+import { equalsName, LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
 
 export interface Post {
   where: string;
@@ -583,6 +583,8 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+    const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
+    if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
     if (words[i] !== undefined && hiddenName(words[i]!)) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
@@ -644,10 +646,9 @@ const UNREAD_POSTER = unknown("a command second-read can't read");
 const UNREAD_NAME = unknown("a command name the shell fills in");
 
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
-// GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too. zsh replaces a word
-// such as =git with the full path of the command it names.
+// GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
 function commandName(word: string): string {
-  return basename(word.replace(/^=(?=.)/, "")).replace(/\.exe$/i, "").toLowerCase();
+  return basename(equalsName(word) ?? word).replace(/\.exe$/i, "").toLowerCase();
 }
 
 // A word as written, with the shell's parts shown as their source.

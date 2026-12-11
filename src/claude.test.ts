@@ -419,11 +419,21 @@ test("bashPosts reads zsh's =name command word as that name, and =(…) as <(…
     `cat =(git commit -m M)`,
     // A lone = is a word, and name=(…) an array.
     `[ x = y ] || git commit -m M`,
+    `[ x == y ] || git commit -m M`,
     `bash -c 'a=(1 2); git commit -m M'`,
   ]) {
     assert.deepEqual(texts(command), message, command);
   }
   assert.ok(bashPosts(`=$G commit -m M`, repo, home)[0]?.unreadName !== undefined);
+  // Elsewhere, a word that starts with an unquoted = is text the shell fills in.
+  for (const command of [`git commit -m =ls`, `sudo git commit -m =ls`, `echo =ls | git commit -F -`]) {
+    assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
+  }
+  assert.ok(texts(`gh pr create -t T -b =ls`)[1]?.[1]?.includes(UNKNOWN));
+  assert.deepEqual(texts(`git commit -m '=ls'`), [["this commit message", "=ls"]]);
+  assert.deepEqual(texts(`git commit -m \\=ls`), [["this commit message", "=ls"]]);
+  assert.deepEqual(texts(`git commit -m=ls`), [["this commit message", "=ls"]]);
+  assert.ok(unreadShell(`bash =x.sh`) !== undefined);
   // Where a shell would run =(…) as its script, it's a word the parser can't read past, and elsewhere its text is
   // unknown.
   assert.ok(unreadShell(`bash =(echo 'git commit -m M')`) !== undefined);
