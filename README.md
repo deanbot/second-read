@@ -325,13 +325,13 @@ documentation gives them: bash (3.2 and 5.x), dash, zsh and ksh. `sh` may be any
 where they all read them alike. A shell given no `-c` and no script file reads its script from its input, which is
 read when it's a here-document, a here-string or what `echo -e`, `echo -E` or `printf` prints, after every
 redirection of the command's input; other input, or none, is denied as a script it can't read. A plain `echo` with a
-backslash, or a lone `-` before its text, prints differently in zsh and bash, so its text isn't known. A script file (`bash script.sh`) isn't read,
-unless it names the shell's input, as `/dev/stdin` does. An option a shell doesn't document, a word before the script
-with any part the shell fills in (`bash -o $X`, or a script file's path such as `"$D"/x.sh`; write the path out, or
-`cd` to its folder first) or an unquoted brace expansion or glob (`bash *`), and a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an
-option or its input are denied as scripts it can't find. A login or interactive shell, one given a startup file by
-option or by `BASH_ENV`, `ENV` or `ZDOTDIR`, and every zsh, which reads its `.zshenv`, run a file first that can
-change folder. Past an
+backslash, or a lone `-` before its text, prints differently in zsh and bash, so its text isn't known. A script file
+(`bash script.sh`) isn't read, unless it names the shell's input, as `/dev/stdin` does. An option a shell doesn't
+document, a word before the script with any part the shell fills in (`bash -o $X`, or a script file's path such as
+`"$D"/x.sh`; write the path out, or `cd` to its folder first) or an unquoted brace expansion or glob (`bash *`), and
+a shell whose options aren't read (`tcsh`, `fish`, `busybox sh` and others) given an option or its input are denied
+as scripts it can't find. A login or interactive shell, one given a startup file by option or by `BASH_ENV`, `ENV` or
+`ZDOTDIR`, and every zsh, which reads its `.zshenv`, run a file first that can change folder. Past an
 option it doesn't know, or `env -S`, which builds the command from a string, where the command starts isn't known,
 so the call is denied as one it can't read, whatever follows. The reason names the wrapper and option, and what to
 write instead: the command without the wrapper, a `cd` first in place of an option that changes folder, the option's
