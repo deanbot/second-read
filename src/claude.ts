@@ -26,6 +26,8 @@ export interface Post {
   unreadWrapper?: { wrapper: string; option: string };
   // For a command whose name the shell fills in, that word as written.
   unreadName?: string;
+  // For a git or gh call with a word that the shell fills in from a glob or brace expansion, that word as written.
+  unreadWord?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
   unreadScript?: string;
   // For a shell that reads its script from input the parser doesn't know, the shell as written.
@@ -61,9 +63,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words, () => (state.steered = true), command.patterns);
+    const out = { patterns: [] as boolean[] };
+    const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
+    // Beside args, whether each is a glob or a brace expansion.
+    const argPatterns = out.patterns.slice(1);
     const { stdin } = command;
     // A variable git reads, such as GIT_DIR, or one that names a shell's startup file, set for one command or for the
     // rest.
@@ -101,17 +106,14 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
         unreadWrapper: { wrapper, option },
       });
     } else if (words[0] === UNREAD_NAME) {
-      posts.push({
-        where: "this command",
-        kind: "commit",
-        text: unknown("the command's name"),
-        cwd: dir,
-        unreadName: shown(words[1]!),
-      });
+      posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      posts.push(...ghPosts(args, stdin, dir, written));
+      const found = ghPosts(args, stdin, dir, written);
+      const word = ghPattern(args, argPatterns, found.length > 0);
+      posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
-      posts.push(...gitPosts(args, stdin, dir, written, state));
+      const word = gitPattern(args, argPatterns);
+      posts.push(...(word === undefined ? gitPosts(args, stdin, dir, written, state) : [unreadWord(word, dir)]));
     }
     const printed = output({ ...command, words });
     const files = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
@@ -612,7 +614,13 @@ const WRAPPERS: Record<string, Options> = {
 // sudo -R, and sudo -i's login shell, which starts in the target's home. `patterns` says, beside words, which are a
 // glob or a brace expansion: the shell turns one into the names it matches, so a command word, or a word between a
 // wrapper and its command, that is one is read as a name the shell fills in.
-function unwrap(words: string[], moved: () => void = () => {}, patterns: boolean[] = []): string[] {
+// `out.patterns` is set to those of the words returned, for a command read past its wrappers.
+function unwrap(
+  words: string[],
+  moved: () => void = () => {},
+  patterns: boolean[] = [],
+  out: { patterns: boolean[] } = { patterns: [] },
+): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
@@ -624,7 +632,10 @@ function unwrap(words: string[], moved: () => void = () => {}, patterns: boolean
     // busybox and toybox run the command their first word names.
     if (name !== undefined && MULTI_CALL.has(name) && patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
-    if (options === undefined) return words.slice(i);
+    if (options === undefined) {
+      out.patterns = patterns.slice(i);
+      return words.slice(i);
+    }
     let replace: string | undefined;
     let split = false;
     let shell: string | undefined;
@@ -684,6 +695,16 @@ const UNREAD_POSTER = unknown("a command second-read can't read");
 
 // The name given a command whose name the shell fills in, followed by that word.
 const UNREAD_NAME = unknown("a command name the shell fills in");
+
+// A call refused for a word that names what runs, which the shell fills in.
+function unreadName(word: string, dir: string): Post {
+  return { where: "this command", kind: "commit", text: unknown("the command's name"), cwd: dir, unreadName: shown(word) };
+}
+
+// A git or gh call refused for a word that the shell fills in from a glob or brace expansion.
+function unreadWord(word: string, dir: string): Post {
+  return { where: "this command", kind: "commit", text: unknown(word), cwd: dir, unreadWord: shown(word) };
+}
 
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
 // GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
@@ -974,6 +995,33 @@ function gitPosts(
     cwd: dir,
     ...(plain ? { message: true } : {}),
   }));
+}
+
+// A glob or brace expansion the shell turns into other words, or into none, in a git call: in its options or
+// subcommand, or anywhere in a commit or a tag, which can post what the words become. Another subcommand's operands,
+// as in git add src/*.ts, are left alone.
+function gitPattern(args: string[], patterns: boolean[]): string | undefined {
+  let i = 0;
+  while (i < args.length && (args[i]!.startsWith("-") || patterns[i])) {
+    if (args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!)) i++;
+    i++;
+  }
+  const posts = args[i] === "commit" || args[i] === "tag";
+  return args.find((arg, k) => patterns[k] && (k <= i || arg.startsWith("-") || posts));
+}
+
+// The same for a gh call: in its options or its command words (pr comment, with -R before them), or anywhere in a
+// call that posts.
+function ghPattern(args: string[], patterns: boolean[], posts: boolean): string | undefined {
+  if (!patterns.some(Boolean)) return undefined;
+  let last = 0;
+  // gh api has one command word.
+  for (let i = 0, found = 0; i < args.length && found < 2; i++) {
+    if (args[i] === "-R" || args[i] === "--repo") i++;
+    else if (!args[i]!.startsWith("-")) found += args[i] === "api" && found === 0 ? 2 : 1;
+    last = i;
+  }
+  return args.find((arg, k) => patterns[k] && (k <= last || arg.startsWith("-") || posts));
 }
 
 // Each -m is a paragraph of the one message.

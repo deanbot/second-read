@@ -38,18 +38,22 @@ export function parseShell(source: string): SimpleCommand[] {
 
 // Whether a word is a glob or a brace expansion, from `bare`: the word with each character the shell takes as written
 // (quoted, escaped, or filled in) replaced by NUL. An unquoted * or ? always counts; an unquoted [ when a ] follows it
-// in the word; an unquoted { when a } follows it with a , or .. between them. So [, [[ and a lone { are left alone.
+// in the word; an unquoted { followed by an unquoted , or .. and then an unquoted }, nested pairs and all. So [, [[
+// and a lone { are left alone.
 function pattern(text: string, bare: string): boolean {
   if (/[*?]/.test(bare)) return true;
   for (let p = 0; p < bare.length; p++) {
     if (bare[p] === "[" && text.indexOf("]", p + 1) > 0) return true;
     if (bare[p] === "{") {
-      const close = text.indexOf("}", p + 1);
-      if (close > 0 && /,|\.\./.test(text.slice(p + 1, close))) return true;
+      const separator = /,|\.\./.exec(bare.slice(p + 1));
+      if (separator && bare.indexOf("}", p + 1 + separator.index + separator[0].length) > 0) return true;
     }
   }
   return false;
 }
+
+// NAME=( or NAME+=( as the start of a word: an array assignment, whose words aren't a command.
+const ARRAY = /^[A-Za-z_][A-Za-z0-9_]*\+?=$/;
 
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
@@ -311,10 +315,41 @@ class Parser {
         this.i++;
       }
     }
+    if (s[this.i] === "(" && bare === text && ARRAY.test(text)) {
+      return { text: text + this.array(), quoted, expands, pattern: false };
+    }
     const isPattern = pattern(text, bare);
     // See equalsName. A lone = is left as it is.
     if (equals && text.length > 1) text = unknown(text);
     return { text, quoted, expands, pattern: isPattern };
+  }
+
+  // An array assignment's (…), as written with its words joined, past the ) that closes it. Its words are read as
+  // words, so the commands of a $(…) in them are kept, and a zsh glob qualifier's parentheses nest.
+  private array(): string {
+    const s = this.s;
+    const items: string[] = [];
+    let depth = 0;
+    this.i++;
+    while (this.i < s.length) {
+      const c = s[this.i]!;
+      if (c === " " || c === "\t" || c === "\n") {
+        this.i++;
+      } else if (c === ")" && depth === 0) {
+        this.i++;
+        break;
+      } else if (c === "(" || c === ")") {
+        depth += c === "(" ? 1 : -1;
+        items.push(c);
+        this.i++;
+      } else if (META.has(c)) {
+        items.push(c);
+        this.i++;
+      } else {
+        items.push(this.word().text);
+      }
+    }
+    return `(${items.join(" ")})`;
   }
 
   // The inside of "…", up to and past its closing quote. A heredoc's body reads the same way, to its end, with
