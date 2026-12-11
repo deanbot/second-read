@@ -300,6 +300,10 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
     [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
     [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
     [`git add src/{a,b}.ts`, "src/{a,b}.ts"],
+    // Any glob in a gh call, since a file's name can read as an option.
+    [`gh pr list --label bug*`, "bug*"],
+    [`gh api repos/x/*/issues`, "repos/x/*/issues"],
+    [`gh api repos/o/r/pulls?state=open`, "repos/o/r/pulls?state=open"],
   ] as const) {
     const posts = bashPosts(command, repo, home);
     assert.equal(posts.length, 1, command);
@@ -313,8 +317,8 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
     assert.deepEqual(texts(command), [], command);
   }
   assert.deepEqual(texts(`git commit -m 'a*'`), [["this commit message", "a*"]]);
-  // A glob among the operands of a git or gh call that doesn't post is left alone.
-  for (const command of [`sudo git add src/*.ts`, `git log -- src/*`, `gh pr list --label bug*`, `gh api repos/x/*/issues`]) {
+  // A glob among the operands of a git call that doesn't post is left alone.
+  for (const command of [`sudo git add src/*.ts`, `git log -- src/*`, `git add src/?.ts`]) {
     assert.deepEqual(texts(command), [], command);
   }
   // An array assignment's words aren't a command, and a command substitution in one is still read.
@@ -1322,4 +1326,78 @@ test("a file a trap or find -execdir posts is read as one whose text isn't known
   assert.deepEqual(texts("find . -exec gh issue comment 1 -F sub/body.md \\;"), [
     ["the body of this comment, from sub/body.md", "From a file.\n"],
   ]);
+});
+
+test("a git or gh word the shell fills in is refused where it can change the command or add options to a post", () => {
+  const word = (command: string) => bashPosts(command, repo, home)[0]?.unreadWord;
+  for (const [command, filled] of [
+    // The subcommand.
+    ["git $X -m M", "$X"],
+    ["git -C sub $X -m M", "$X"],
+    ["git $OPTS commit -m M", "$OPTS"],
+    ["gh $X 5 --body M", "$X"],
+    ["gh -R o/r pr $X 5 --body M", "$X"],
+    ["gh pr \"$(echo comment | cat -n)\" 5 --body M", "$(echo comment | cat -n)"],
+    ["for s in status log; do git $s; done", "$s"],
+    // The script's own parameters.
+    ['g() { git "$@"; }; g commit -m M', "$@"],
+    ['g() { git $*; }; g commit -m M', "$*"],
+    ['g() { git "$1" -m M; }; g commit', "$1"],
+    ['c() { git commit "$@"; }; c -m M', "$@"],
+    ['c() { git commit "${@:2}"; }; c x -m M', "${@:2}"],
+    ["c() { git commit $*; }; c -m M", "$*"],
+    ['t() { git tag v1 "$@"; }; t -m M', "$@"],
+    ['c() { gh pr comment 5 "$@"; }; c --body M', "$@"],
+    ['a() { gh api "$@"; }; a repos/o/r/issues -f title=T', "$@"],
+    ['a() { gh api repos/o/r/issues "$1"; }; a -ftitle=T', "$1"],
+    ["sh -c 'git \"$@\"' _ commit -m M", "$@"],
+    ['set -- commit -m M; git "$@"', "$@"],
+    // An array.
+    ['args=(--body M); gh pr comment 5 "${args[@]}"', "${args[@]}"],
+    ['args=(--body M); gh pr comment 5 "${args[*]}"', "${args[*]}"],
+    ["args=(--body M); gh pr comment 5 $args", "$args"],
+    ["args+=(--body M); gh pr comment 5 ${args}", "${args}"],
+    ["args=(--body M); gh pr comment 5 ${(@)args}", "${(@)args}"],
+    ["args=(--body M); eval 'gh pr comment 5 $args'", "$args"],
+  ] as const) {
+    assert.equal(word(command), filled, command);
+  }
+  for (const command of [
+    'v() { gh pr view "$1"; }; v 12', 'v() { gh pr view "$@"; }; v 12', 'l() { git log "$@"; }; l -5',
+    'git -C "$DIR" status', 'gh -R "$REPO" pr list', 'gh run view "$ID"', 'gh browse "$FILE"', 'gh api "repos/o/r/pulls/$1"',
+    'files=(a b); git add "${files[@]}"',
+  ]) {
+    assert.deepEqual(bashPosts(command, repo, home), [], command);
+  }
+  // A lone variable among a post's operands is the operand, and an array's one element or its length is one word.
+  for (const command of [
+    'gh pr comment "$PR" --body M', "gh pr comment $1 --body M", 'ids=(1 2); gh pr comment "${ids[0]}" --body M',
+    'ids=(1 2); gh pr comment "${#ids[@]}" --body M',
+  ]) {
+    assert.deepEqual(texts(command), [["the body of this comment", "M"]], command);
+  }
+});
+
+test("a name the script defines isn't read as the command it's known as", () => {
+  const body = "gh issue comment 1 -F -";
+  for (const command of [`echo x | ${body}`, `echo=1; echo x | ${body}`]) {
+    assert.deepEqual(texts(command), [["the body of this comment", "x\n"]], command);
+  }
+  for (const command of [
+    `echo() { :; }; echo x | ${body}`,
+    `echo () { :; }; echo x | ${body}`,
+    `function echo { :; }; echo x | ${body}`,
+    `"echo"() { :; }; echo x | ${body}`,
+    `alias echo=date\necho x | ${body}`,
+    `echo() { :; }; x=\`echo x | ${body}\``,
+    `alias a=b echo='date'\necho x | ${body}`,
+    `g() { echo x | ${body}; }; echo() { :; }; g`,
+    `echo() { :; }; eval 'echo x | ${body}'`,
+    `echo() { :; }; gh issue comment 1 -b "$(echo x)"`,
+    `echo() { :; }; echo x > out.md; gh issue comment 1 -F out.md`,
+  ]) {
+    assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
+  }
+  assert.equal(unreadRunner('rg() { :; }; rg git'), "rg");
+  assert.deepEqual(texts("rg git"), []);
 });

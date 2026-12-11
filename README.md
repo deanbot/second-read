@@ -384,8 +384,9 @@ in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose
 a wrapper's own name or a `busybox` or `toybox` command's name written so, and a glob or brace expansion among a
 wrapper's options or words before its command (`sudo -u a* …`, `timeout 3* …`), in `git`'s or `gh`'s options or
 subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), anywhere in a call that posts (`git commit -m M
-src/*.ts`), or, for a brace expansion, anywhere in a `git` or `gh` call (`gh pr comment 1 {--body,x}`). A glob among
-another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped (`'gi?'`, `gi\?`), a word is read
+src/*.ts`), anywhere in a `gh` call (quote `'repos/<owner>/<repo>/pulls?state=open'`), or, for a brace expansion,
+anywhere in a `git` call. A glob among another `git` call's operands, as in `git add src/*.ts`, is left alone.
+Quoted or escaped (`'gi?'`, `gi\?`), a word is read
 as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array assignment, as in
 `files=(src/*.ts)`, aren't a command. A word with parentheses straight after its text, as in `/bin/gi(t)` or
 `@(git)`, is a pattern in zsh and in bash's `extglob`, so it's read as a glob too. The commands in each item of a
@@ -425,6 +426,12 @@ command from a string, where the command starts isn't known, so the call is deni
 follows. The reason names the wrapper and option, and what to write instead: the command without the wrapper, a `cd`
 first in place of an option that changes folder, the option's value as `--name=value`, or for `env -S`, the command
 written out in full.
+
+A `git` or `gh` subcommand the shell fills in is denied too, as in `git $X`, `for s in status log; do git $s; done` or a
+function that runs `git "$@"`: write the subcommand out. So is a call that posts and is given all of a script's
+parameters or all of an array (`gh pr comment 5 "${args[@]}"`), which can hold options: write the options out. A lone
+variable among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands for. A name the
+script defines, such as a function called `echo`, isn't read as the command it's known as.
 
 A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
 `gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, or is a script that runs one, since it may run that word: run the

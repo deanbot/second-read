@@ -768,7 +768,7 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   const word = posts.find((p) => p.unreadWord !== undefined)?.unreadWord;
   if (word !== undefined) {
     return (
-      `second-read: the word \`${word}\` is filled in by the shell only when it runs, from the files it finds, so it ` +
+      `second-read: the word \`${word}\` is filled in by the shell only when it runs, so it ` +
       `can't tell what the command does or posts.\nNothing was posted; write out what the word stands for, and try ` +
       `again.\n`
     );

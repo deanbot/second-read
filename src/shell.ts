@@ -55,8 +55,10 @@ export type Pattern = false | "glob" | "brace";
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
 // backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped. The commands
 // of a case statement's items and of a function's body are read where they're written, as commands of their own.
-export function parseShell(source: string): SimpleCommand[] {
-  const parser = new Parser(source);
+// `defined` holds the names the text around it defines, and gets those this text does (see definedNames).
+export function parseShell(source: string, defined = new Set<string>()): SimpleCommand[] {
+  for (const name of definedNames(source)) defined.add(name);
+  const parser = new Parser(source, defined);
   const commands = parser.list("end").map(({ words, stdin, writes, expands, patterns, block }): SimpleCommand => {
     let scope = block;
     while (scope !== undefined && !scope.scoped) scope = scope.parent;
@@ -104,13 +106,25 @@ function namesCommand(inside: string): boolean {
   return /^\+|e:|\+[^\d|(+]/.test(inside) || ((marked || !/[|(]/.test(inside)) && /e[^]/.test(inside));
 }
 
+// The names a script may define as a function or an alias, wherever they are in it, quoted text included: one of them
+// may not be the command it's known as.
+function definedNames(source: string): string[] {
+  const plain = source.replace(/['"\\]/g, "");
+  const functions = plain.matchAll(
+    /([^\s;&|(){}<>=`$]{1,100})\s{0,20}\(\s{0,20}\)|\bfunction\s{1,20}([^\s(){};]{1,100})/g,
+  );
+  const aliases = /\balias\b/.test(plain) ? plain.matchAll(/([^\s=]{1,100})=/g) : [];
+  return [...functions, ...aliases].map((m) => (m[1] ?? m[2])!);
+}
+
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
-export function output(command: SimpleCommand): string | undefined {
+export function output(command: SimpleCommand, defined: Set<string>): string | undefined {
   // A glob with a group, as in x(a|b), prints the files it finds.
   if (command.patterns?.some(Boolean) && command.words.some((w) => w.includes("("))) return undefined;
   const [written, ...args] = command.words;
   const name = written === undefined ? undefined : (equalsName(written) ?? written);
+  if (name !== undefined && defined.has(name)) return undefined;
   if ((name === "cat" && args.every((a) => a === "-")) || name === "tee") {
     return command.stdin && "text" in command.stdin ? command.stdin.text : undefined;
   }
@@ -240,13 +254,17 @@ class Parser {
   // Syntax the parser doesn't read, as written, shared with the parsers of the text inside this one.
   unread: string[] = [];
 
-  constructor(source: string) {
+  // The names defined in the text or around it.
+  private readonly defined: Set<string>;
+
+  constructor(source: string, defined: Set<string>) {
     this.s = source;
+    this.defined = defined;
   }
 
   // A parser for text inside this one, such as a backtick's command.
   private child(source: string): Parser {
-    const child = new Parser(source);
+    const child = new Parser(source, this.defined);
     child.block = this.block;
     child.unread = this.unread;
     return child;
@@ -443,7 +461,7 @@ class Parser {
     for (const draft of out) {
       const from = draft.pipedFrom;
       if (from === undefined || draft.stdin) continue;
-      const known = from === "compound" ? undefined : output(from);
+      const known = from === "compound" ? undefined : output(from, this.defined);
       const source = from === "compound" ? "a compound command" : from.words.join(" ");
       draft.stdin = { text: known ?? unknown(`the output of ${source}`) };
     }
@@ -841,7 +859,7 @@ class Parser {
       const inner = this.inner(() => this.list(")"), block);
       this.closes(start, ")");
       // What a command inside a compound one prints isn't known to be all the substitution gives.
-      const text = inner.length === 1 && inner[0]!.block === block ? output(inner[0]!) : undefined;
+      const text = inner.length === 1 && inner[0]!.block === block ? output(inner[0]!, this.defined) : undefined;
       return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
     }
     if (next === "{") {

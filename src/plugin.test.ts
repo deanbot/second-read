@@ -206,6 +206,10 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
     [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
     [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
+    [`gh pr list --label bug*`, "bug*"],
+    [`g() { git "$@"; }; g commit -m "${CLEAN}"`, "$@"],
+    [`for s in status log; do git $s; done`, "$s"],
+    [`args=(--body "${CLEAN}"); gh pr comment 5 "\${args[@]}"`, "${args[@]}"],
   ] as const) {
     const reason = hook(bash(command)).reason;
     assert.ok(reason.includes(`the word \`${word}\` is filled in by the shell only when it runs`), command);

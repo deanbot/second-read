@@ -231,6 +231,9 @@ const POSTS: Record<string, Record<string, Posting>> = {
   },
 };
 
+// The first words of the commands that post, such as pr.
+export const POSTING_GROUPS = new Set(Object.keys(POSTS));
+
 export interface GhPost {
   kind: Kind;
   // What the texts are called in a report.
