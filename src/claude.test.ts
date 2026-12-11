@@ -281,6 +281,196 @@ test("bashPosts reads a script with a part the outer shell fills in as one it ca
   assert.deepEqual(texts(`watch 'git commit -m M'`), [["this commit message", "M"]]);
 });
 
+test("bashPosts reads a shell's options before -c, and a script it reads from its input", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `bash -lc 'git commit -m M'`,
+    `bash -e -c 'git commit -m M'`,
+    `sh -xc 'git commit -m M'`,
+    `bash --norc -c 'git commit -m M'`,
+    `bash --noprofile --norc -ec 'git commit -m M'`,
+    `bash -o pipefail -c 'git commit -m M'`,
+    `bash +x -c 'git commit -m M'`,
+    `bash -O extglob -c 'git commit -m M'`,
+    `bash --rcfile /tmp/example.rc -c 'git commit -m M'`,
+    `zsh -fc 'git commit -m M'`,
+    `dash -c 'git commit -m M'`,
+    `ksh -c 'git commit -m M' name arg`,
+    `bash -c -- 'git commit -m M'`,
+    `echo 'git commit -m M' | bash`,
+    `printf '%s\\n' 'git commit -m M' | sh`,
+    `bash <<< 'git commit -m M'`,
+    `bash -s <<'EOF'\ngit commit -m M\nEOF`,
+    `bash -s -- arg <<'EOF'\ngit commit -m M\nEOF`,
+    `bash <<EOF\ngit commit -m M\nEOF`,
+    `sudo bash -lc 'git commit -m M'`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  // A script file is left as it is.
+  assert.deepEqual(texts(`bash script.sh`), []);
+  assert.deepEqual(texts(`bash -e script.sh arg`), []);
+  // Input the parser doesn't know, or none at all, is read as a script it can't read.
+  for (const command of [`bash`, `curl -s https://example.com/x | bash`, `bash < script.sh`, `bash -s arg`]) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.unreadInput !== undefined, command);
+  }
+  // Input with a part the outer shell fills in is read as a -c script with one.
+  for (const command of [`echo "git commit -m $M" | bash`, `bash <<EOF\ngit commit -m $M\nEOF`, `bash -lc "echo $X"`]) {
+    assert.ok(bashPosts(command, repo, home)[0]?.unreadScript !== undefined, command);
+  }
+  // An option the parser doesn't know is one it can't read past.
+  for (const command of [`bash -Z -c 'git commit -m M'`, `bash --no-such-option -c 'git commit -m M'`]) {
+    assert.ok(bashPosts(command, repo, home)[0]?.unreadShell !== undefined, command);
+  }
+});
+
+const unreadShell = (command: string) => bashPosts(command, repo, home)[0]?.unreadShell;
+const unreadInput = (command: string) => bashPosts(command, repo, home)[0]?.unreadInput;
+
+test("bashPosts reads each shell's options as that shell does", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    // zsh reads -O, -R and -T as letters with no value, and takes -o's value joined on.
+    `zsh -O -c 'git commit -m M'`,
+    `zsh -R -c 'git commit -m M'`,
+    `zsh -Oc 'git commit -m M'`,
+    `zsh +O -c 'git commit -m M'`,
+    `zsh -oerrexit -c 'git commit -m M'`,
+    `zsh -xo errexit -c 'git commit -m M'`,
+    `zsh -bc 'git commit -m M'`,
+    `zsh --no-rcs --sh-word-split -c 'git commit -m M'`,
+    // ksh's -o takes no value before an option, and -T and -R take the next word.
+    `ksh -o -c 'git commit -m M'`,
+    `ksh -T 1 -c 'git commit -m M'`,
+    `ksh -R x.db -c 'git commit -m M'`,
+    `ksh -o errexit -c 'git commit -m M'`,
+    // bash and dash take -o's value from the next word, and read the rest of the word as letters.
+    `bash -oe pipefail -c 'git commit -m M'`,
+    `dash -o errexit -c 'git commit -m M'`,
+    `sh -e -o errexit -c 'git commit -m M'`,
+    `rbash -c 'git commit -m M'`,
+    `ksh93 -c 'git commit -m M'`,
+    `zsh-5.9 -c 'git commit -m M'`,
+    `bash-static -c 'git commit -m M'`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  // A letter the shells sh may be read differently, and one a shell reads with its value joined on where its
+  // documentation doesn't say how, are read as options the parser can't read past.
+  for (const command of [
+    `sh -O -c 'git commit -m M'`,
+    `sh -T 1 -c 'git commit -m M'`,
+    `sh -o -c 'git commit -m M'`,
+    `sh -oerrexit -c 'git commit -m M'`,
+    `ksh -oerrexit -c 'git commit -m M'`,
+    `dash -T -c 'git commit -m M'`,
+    `zsh --emulate sh -c 'git commit -m M'`,
+    `zsh -o shoptionletters -c 'git commit -m M'`,
+    `zsh --sh-option-letters -c 'git commit -m M'`,
+    `bash -o`,
+  ]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+});
+
+test("bashPosts reads a word the shell fills in before a shell's script as one it can't read past", () => {
+  for (const command of [
+    `bash $F 'git commit -m M'`,
+    `bash "$F" 'git commit -m M'`,
+    `bash -o $X 'git commit -m M'`,
+    `bash --rcfile $X -c 'git commit -m M'`,
+    `bash <(echo 'git commit -m M')`,
+    `echo 'git commit -m M' | xargs bash`,
+  ]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  assert.ok(unreadInput(`bash < <(echo 'git commit -m M')`) !== undefined);
+  // Any part the shell fills in may split the word into options, so a script file's path with one is unread too.
+  for (const command of [`bash $D/x.sh`, `bash "$D"/x.sh`, `bash "$HOME"/x.sh`, `tcsh $D/x.csh`, `bash -s $X`]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  // So may an unquoted brace expansion or glob, the script after -c included.
+  for (const command of [`bash {-c,'git commit -m M'}`, `bash *`, `bash -c *`, `bash ./x?.sh`, `tcsh *.csh`]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  // Quoted, they're text.
+  assert.deepEqual(texts(`bash -c '{ git commit -m M; }'`), [["this commit message", "M"]]);
+  assert.deepEqual(texts(`{ bash -c 'git commit -m "[M]"'; }`), [["this commit message", "[M]"]]);
+  assert.deepEqual(texts(`bash './x*.sh'`), []);
+  // A path written out is a script file, and after -b, zsh's end of options, so is -c.
+  assert.deepEqual(texts(`bash ./x.sh`), []);
+  assert.deepEqual(texts(`zsh -b -c 'git commit -m M'`), []);
+});
+
+test("bashPosts reads a script file that names the shell's input as that input", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `bash /dev/stdin <<< 'git commit -m M'`,
+    `echo 'git commit -m M' | bash /dev/fd/0`,
+    `echo 'git commit -m M' | sh /proc/self/fd/0`,
+    `echo 'git commit -m M' | bash /dev//stdin`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  for (const command of [`bash /dev/fd/3 3<<< 'git commit -m M'`, `bash /proc/self/fd/3`]) {
+    assert.ok(unreadInput(command) !== undefined || unreadShell(command) !== undefined, command);
+  }
+});
+
+test("bashPosts reads a shell's input as the redirections leave it", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `bash <<< 'git commit -m M' 3<<< 'echo ok'`,
+    `echo 'git commit -m M' | bash 3<<< 'echo ok'`,
+    `echo 'git commit -m M' | bash {fd}<<< 'echo ok'`,
+    `echo 'git commit -m M' | bash 3<<'EOF'\necho ok\nEOF`,
+    `bash <<< 'echo ok' <<'EOF'\ngit commit -m M\nEOF`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  for (const command of [
+    `echo 'echo ok' | bash <> x.sh`,
+    `echo 'echo ok' | bash 3< x.sh <&3`,
+    `echo 'echo ok' | bash <&-`,
+    `echo 'echo ok' | bash 0>&3`,
+    `bash <<'EOF' < x.sh\necho ok\nEOF`,
+    `bash {fd}<&0`,
+  ]) {
+    assert.ok(unreadInput(command) !== undefined, command);
+  }
+  // git commit -F - reads the same input.
+  assert.ok(bashPosts(`echo M | git commit -F - <&3`, repo, home)[0]!.text.includes(UNKNOWN));
+});
+
+test("bashPosts reads a plain echo with a backslash as printing text it doesn't know", () => {
+  assert.ok(unreadInput(`echo 'echo ok\\ngit commit -m M' | bash`) !== undefined);
+  // zsh's echo drops a lone "-" before its text, and bash's prints it.
+  assert.ok(unreadInput(`echo - 'git commit -m M' | bash`) !== undefined);
+  assert.ok(unreadInput(`echo -n - 'git commit -m M' | bash`) !== undefined);
+  assert.deepEqual(texts(`echo -e 'echo ok\\ngit commit -m M' | bash`), [["this commit message", "M"]]);
+  assert.deepEqual(texts(`echo -E "git commit -m 'M\\t'" | bash`), [["this commit message", "M\\t"]]);
+});
+
+test("bashPosts reads a shell it doesn't know the options of as one it can't read", () => {
+  for (const command of [
+    `tcsh -c 'git commit -m M'`,
+    `mksh -c 'git commit -m M'`,
+    `busybox sh -c 'git commit -m M'`,
+    `echo 'git commit -m M' | fish`,
+    `osh -c 'git commit -m M'`,
+    `ysh -c 'git commit -m M'`,
+    `csh /dev/stdin`,
+  ]) {
+    assert.ok(unreadShell(command) !== undefined, command);
+  }
+  assert.deepEqual(texts(`tcsh script.csh`), []);
+  // A command whose name only ends in sh isn't a shell.
+  assert.deepEqual(texts(`ssh -c aes128-ctr host true`), []);
+  assert.deepEqual(texts(`git stash push`), []);
+});
+
 test("bashPosts finds the command bash's time runs in a group or after !", () => {
   for (const command of [
     `time { git commit -m M; }`,

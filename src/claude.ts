@@ -28,6 +28,10 @@ export interface Post {
   unreadName?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
   unreadScript?: string;
+  // For a shell that reads its script from input the parser doesn't know, the shell as written.
+  unreadInput?: string;
+  // For a shell whose script the parser can't find, the shell and the word it can't read past, as written.
+  unreadShell?: string;
 }
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
@@ -44,6 +48,12 @@ export function bashPosts(command: string, cwd: string, home: string): Post[] {
 // command, never from disk, where it may not exist yet or may hold an older text.
 type Written = Map<string, string>;
 
+// An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
+const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)=/;
+
+// Builtins that export or set a variable for the rest of the script.
+const EXPORTS = new Set(["export", "declare", "typeset", "local", "readonly"]);
+
 // git commands that set up or change a repository's remotes, or which repository a later command uses.
 const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "worktree"]);
 
@@ -55,10 +65,15 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     const { stdin } = command;
-    // A variable git reads, such as GIT_DIR, set for one command or for the rest.
-    if (command.words.some((w) => /^GIT_\w*=/.test(w)) || (name === "export" && args.some((a) => a.startsWith("GIT_")))) {
+    // A variable git reads, such as GIT_DIR, or one that names a shell's startup file, set for one command or for the
+    // rest.
+    if (
+      command.words.some((w) => STEERING.test(w)) ||
+      (EXPORTS.has(name) && args.some((a) => a.startsWith("GIT_") || /^(BASH_ENV|ENV|ZDOTDIR)(=|$)/.test(a)))
+    ) {
       state.steered = true;
     }
+    const shell = shellOf(name, args);
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
       if (target === undefined) dir = home;
@@ -67,8 +82,10 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       else state.steered = true;
     } else if (name === "popd") {
       state.steered = true;
-    } else if (/^(ba|z|da|k)?sh$/.test(name) && args[0] === "-c" && args[1] !== undefined) {
-      posts.push(...innerPosts(args[1], `${words[0]} -c ${shown(args[1])}`, dir, home, written, state));
+    } else if (shell !== undefined) {
+      const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
+      const expands = !!command.expands;
+      posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
@@ -107,6 +124,309 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     }
   }
   return posts;
+}
+
+// How a shell reads the options before its script, from its own documentation. -c and -s are read for every shell.
+// A letter may also be given with "+", which turns it off.
+interface ShellOptions {
+  // Letters that take no value.
+  flags: string;
+  // Letters that take a value: the next word, while the rest of the word is still read as letters (bash, dash); or,
+  // when `joined`, the rest of the word if there is any (zsh).
+  valued: string;
+  joined?: boolean;
+  // A value-taking letter is read only last in its word, where the shell's documentation doesn't say how it takes a
+  // value joined on (ksh).
+  lastOnly?: boolean;
+  // Value-taking letters that take none when the next word is an option (ksh's -o).
+  optional?: string;
+  // Letters that end the options, as "--" does, while the rest of their word is still read (zsh's -b, and "-" in a
+  // word such as -x-).
+  ends?: string;
+  // Long options, without their dashes: `long` take no value, `longValued` the next word. "any" takes every name as an
+  // option with no value, as zsh does with its option names.
+  long: string[] | "any";
+  longValued: string[];
+  // Letters and long options that run a startup file first.
+  startup: string;
+  longStartup: string[];
+  // Whether the shell runs a startup file at every start (zsh's .zshenv).
+  always?: boolean;
+  // An option name, given with -o or as a long option, that the parser can't read past: one that changes what the
+  // letters mean, as zsh's sh_option_letters does.
+  refuses?: (name: string) => boolean;
+}
+
+// bash 3.2 and 5.x together: 5.x adds -E, -T and -l, and 3.2 has --debug, --protected and --wordexp.
+const BASH: ShellOptions = {
+  flags: "abefhkmnptuvxBCEHPTilrD",
+  valued: "oO",
+  long: [
+    "debug", "debugger", "dump-po-strings", "dump-strings", "help", "login", "noediting", "noprofile", "norc", "posix",
+    "pretty-print", "protected", "restricted", "verbose", "version", "wordexp",
+  ],
+  longValued: ["rcfile", "init-file"],
+  startup: "il",
+  longStartup: ["login", "rcfile", "init-file"],
+};
+
+const DASH: ShellOptions = {
+  flags: "aCefnuvxIimqVEblp",
+  valued: "o",
+  long: [],
+  longValued: [],
+  startup: "il",
+  longStartup: [],
+};
+
+// zsh's letters from its default set. Any long option is an option name, but --emulate, which changes the letters.
+const zshRefuses = (name: string) => /^(no)?shoptionletters$/.test(name.toLowerCase().replace(/[-_]/g, ""));
+const ZSH: ShellOptions = {
+  flags: "0123456789BCDEFGHIJKLMNOPQRSTUVWXYZaefghiklmnprtuvwxy",
+  valued: "o",
+  joined: true,
+  ends: "b-",
+  long: "any",
+  longValued: [],
+  startup: "il",
+  longStartup: [],
+  always: true,
+  refuses: (name) => name === "emulate" || zshRefuses(name),
+};
+
+// zsh's letters when it's run as sh, its sh and ksh emulation set.
+const ZSH_AS_SH: ShellOptions = {
+  flags: "CTXabefilmnprtuvx",
+  valued: "o",
+  joined: true,
+  ends: "-",
+  long: [],
+  longValued: [],
+  startup: "il",
+  longStartup: [],
+  refuses: zshRefuses,
+};
+
+// ksh93: its set letters with the ones it reads only when it starts. -R takes a file, -T a number, and -o an option
+// name unless the next word is an option. -E reads the file $ENV names.
+const KSH: ShellOptions = {
+  flags: "BCGabefhkmnprtuvxDEiPl",
+  valued: "oRT",
+  lastOnly: true,
+  optional: "o",
+  long: [],
+  longValued: [],
+  startup: "ilE",
+  longStartup: [],
+};
+
+// sh is any of these, depending on the system, so its options are read only where they all read them alike.
+const SH = [BASH, DASH, ZSH_AS_SH, KSH];
+
+// A shell by its name, as a versioned binary such as ksh93 or zsh-5.9 is named too. rbash and rzsh are bash and zsh
+// restricted.
+const SHELLS: Record<string, ShellOptions[]> = {
+  bash: [BASH], rbash: [BASH], dash: [DASH], zsh: [ZSH], rzsh: [ZSH], ksh: [KSH], sh: SH,
+};
+
+// Shells whose options and startup the parser doesn't read: one given an option or its input is one it can't read.
+const OTHER_SHELLS = new Set([
+  "csh", "tcsh", "mksh", "lksh", "oksh", "pdksh", "loksh", "rksh", "pfksh", "ash", "yash", "posh", "hush", "fish",
+  "rc", "es", "elvish", "nu", "xonsh", "pwsh", "powershell", "osh", "ysh",
+]);
+
+// Multi-call binaries whose first word is a shell, as in busybox sh -c '…'.
+const MULTI_CALL = new Set(["busybox", "toybox"]);
+
+// The shell a command runs, by its name, or undefined for a command that isn't one.
+function shellOf(name: string, args: string[]): { options: ShellOptions[] | undefined; args: string[] } | undefined {
+  if (MULTI_CALL.has(name) && args[0] !== undefined && /^(a|ba|h|da|z|k)?sh$/.test(commandName(args[0]))) {
+    return { options: undefined, args: args.slice(1) };
+  }
+  const base = name.replace(/-static$/, "").replace(/-?\d+(\.\d+)*$/, "");
+  if (Object.hasOwn(SHELLS, base)) return { options: SHELLS[base], args };
+  if (OTHER_SHELLS.has(base)) return { options: undefined, args };
+  return undefined;
+}
+
+// How a shell read the words before its script, or the word it can't read past. `trace` holds what each word was
+// read as, to tell whether the shells sh may be read them alike.
+type ShellScan =
+  | { unread: string }
+  | { unread?: undefined; at: number; command: boolean; input: boolean; startup: boolean; trace: string[] };
+
+function scanShell(options: ShellOptions, args: string[], expands: boolean): ShellScan {
+  const trace: string[] = [];
+  let command = false;
+  let input = false;
+  let startup = !!options.always;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const word = args[i]!;
+    // Brace expansion or a glob can turn one word into several, options among them, the script after -c too.
+    if (expands && EXPANDS.test(word)) return { unread: word };
+    // A word with a part the shell fills in may split into an option, or several, wherever that part is. After -c, one
+    // that doesn't start as an option is read as the script, which is read as one the shell fills in.
+    if (word.includes(UNKNOWN)) {
+      if (command && !/^[-+]/.test(word)) break;
+      return { unread: word };
+    }
+    if (word === "--" || word === "-") {
+      trace[i] = "end";
+      i++;
+      break;
+    }
+    if (word.startsWith("--")) {
+      const name = word.slice(2);
+      if (options.longValued.includes(name)) {
+        const value = args[i + 1];
+        if (value === undefined || value.includes(UNKNOWN)) return { unread: word };
+        trace[i] = word;
+        trace[++i] = "value";
+      } else if (options.long === "any" ? /^[A-Za-z0-9_-]+$/.test(name) : options.long.includes(name)) {
+        trace[i] = word;
+      } else {
+        return { unread: word };
+      }
+      if (options.refuses?.(name)) return { unread: word };
+      if (options.longStartup.includes(name)) startup = true;
+      continue;
+    }
+    if (!/^[-+]./.test(word)) break;
+    const at = i;
+    const on = word[0] === "-";
+    let read = word[0]!;
+    let end = false;
+    for (let j = 1; j < word.length; j++) {
+      const flag = word[j]!;
+      if (options.ends?.includes(flag)) {
+        end = true;
+        read += `${flag}:end`;
+        if (flag === "-") break;
+      } else if ((flag === "c" || flag === "s") && on) {
+        if (flag === "c") command = true;
+        else input = true;
+        read += flag;
+      } else if (options.valued.includes(flag)) {
+        const rest = word.slice(j + 1);
+        if (options.lastOnly && rest !== "") return { unread: word };
+        let value: string;
+        if (options.joined && rest !== "") {
+          value = rest;
+          j = word.length;
+        } else if (options.optional?.includes(flag) && (args[i + 1] === undefined || /^[-+]/.test(args[i + 1]!))) {
+          value = "";
+        } else {
+          if (args[i + 1] === undefined) return { unread: word };
+          value = args[++i]!;
+          trace[i] = "value";
+        }
+        if (value.includes(UNKNOWN) || options.refuses?.(value)) return { unread: word };
+        read += `${flag}=${value === "" ? "none" : "value"}`;
+      } else if (options.flags.includes(flag)) {
+        if (on && options.startup.includes(flag)) startup = true;
+        read += flag;
+      } else {
+        return { unread: word };
+      }
+    }
+    trace[at] = read;
+    if (end) {
+      i++;
+      break;
+    }
+  }
+  return { at: i, command, input, startup, trace };
+}
+
+// How the shells a name may be read its words, or the first word they read differently or can't read past.
+function scanShells(candidates: ShellOptions[], args: string[], expands: boolean): ShellScan {
+  const scans = candidates.map((options) => scanShell(options, args, expands));
+  const unread = scans.find((s) => s.unread !== undefined);
+  if (unread !== undefined) return unread;
+  const read = scans as Exclude<ShellScan, { unread: string }>[];
+  const first = read[0]!;
+  for (const scan of read.slice(1)) {
+    const length = Math.max(first.trace.length, scan.trace.length);
+    for (let k = 0; k < length; k++) {
+      if (first.trace[k] !== scan.trace[k]) return { unread: args[k] ?? args[length - 1] ?? "" };
+    }
+    if (scan.at !== first.at) return { unread: args[Math.min(scan.at, first.at)] ?? "" };
+  }
+  return { ...first, startup: read.some((s) => s.startup) };
+}
+
+// Characters that start brace expansion or a glob, when they're not quoted.
+const EXPANDS = /[*?[{]/;
+
+// A script file's path that names the shell's own input, or another of its open files, which the shell reads as the
+// script: "input" for standard input, "other" for another file descriptor.
+function inputPath(file: string, dir: string): "input" | "other" | undefined {
+  const path = resolve(dir, file);
+  const fd = /^\/dev\/fd\/(\d+)$/.exec(path) ?? /^\/proc\/.+\/fd\/(\d+)$/.exec(path);
+  if (path === "/dev/stdin" || (fd !== null && Number(fd[1]) === 0)) return "input";
+  if (fd !== null) return "other";
+  return undefined;
+}
+
+// The posts of a command a shell runs: a script given with -c, as in bash -lc '…', or one it reads from its input, as
+// in a here-document or echo '…' | bash, when no script file is named. A script file is left as it is. A login or
+// interactive shell, or one given a startup file, runs that file first, which can change folder.
+function shellPosts(
+  shell: string,
+  candidates: ShellOptions[] | undefined,
+  args: string[],
+  stdin: Stdin | undefined,
+  expands: boolean,
+  dir: string,
+  home: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
+  if (candidates === undefined) {
+    // A shell the parser doesn't read is left alone only when it's given a script file, and nothing else.
+    const file = args[0];
+    if (
+      file === undefined || /^[-+]/.test(file) || file.includes(UNKNOWN) || (expands && EXPANDS.test(file)) ||
+      inputPath(file, dir) !== undefined
+    ) {
+      return [unreadShell(shell, args[0] ?? "", dir)];
+    }
+    return [];
+  }
+  const scan = scanShells(candidates, args, expands);
+  if (scan.unread !== undefined) return [unreadShell(shell, scan.unread, dir)];
+  if (scan.startup) state.steered = true;
+  const i = scan.at;
+  if (scan.command) {
+    const script = args[i];
+    if (script === undefined) return [];
+    return innerPosts(script, `${shell} -c ${shown(script)}`, dir, home, written, state);
+  }
+  if (args[i] !== undefined && !scan.input) {
+    const file = args[i]!;
+    const named = inputPath(file, dir);
+    if (named === "other") return [unreadInput(shell, dir, state)];
+    if (named === undefined) return [];
+  }
+  // Input the parser knows, here-document, here-string or what echo or printf prints, is the script; input it knows
+  // nothing of, such as another command's output, isn't.
+  if (stdin !== undefined && "text" in stdin && !stdin.text.trimStart().startsWith(UNKNOWN)) {
+    return innerPosts(stdin.text, `${shell}, reading its input`, dir, home, written, state);
+  }
+  return [unreadInput(shell, dir, state)];
+}
+
+function unreadInput(shell: string, dir: string, state: { steered: boolean }): Post {
+  state.steered = true;
+  return { where: "this command", kind: "commit", text: unknown("the script it reads"), cwd: dir, unreadInput: shell };
+}
+
+// A shell whose script the parser can't find: past an option it doesn't know or one the shell fills in, or a shell
+// whose options it doesn't read.
+function unreadShell(shell: string, word: string, dir: string): Post {
+  const form = `${shell} ${shown(word)}`.trim();
+  return { where: "this command", kind: "commit", text: unknown(`what ${form} runs`), cwd: dir, unreadShell: form };
 }
 
 // The posts of a script that sh -c or eval runs. A part the outer shell fills in, anywhere in it, as in
@@ -277,6 +597,12 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
       if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
       if (name === "env" && (flag === "C" || flag === "chdir")) moved();
       if (name === "sudo" && ["D", "R", "i", "chdir", "chroot", "login"].includes(flag)) moved();
+      // A login shell, which runs its profile first: exec -l, or a name that starts with "-", as exec -a and env -a
+      // give one.
+      if (name === "exec" && flag === "l") moved();
+      if ((name === "exec" || name === "env") && (flag === "a" || flag === "argv0")) {
+        if (value.startsWith("-") || value.includes(UNKNOWN)) moved();
+      }
       if ((name === "flock" || name === "script") && (flag === "c" || flag === "command")) shell = value;
       if (name === "watch" && (flag === "x" || flag === "exec")) exec = true;
       if (name !== "xargs") return;

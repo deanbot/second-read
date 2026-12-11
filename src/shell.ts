@@ -18,15 +18,18 @@ export interface SimpleCommand {
   // A heredoc, a here-string, a file, or the output of the command before it in a pipe.
   stdin?: Stdin;
   writes?: Write[];
+  // Whether a word has an unquoted *, ?, [ or {, which a glob or brace expansion may turn into several words.
+  expands?: true;
 }
 
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
 // backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped.
 export function parseShell(source: string): SimpleCommand[] {
-  return new Parser(source).list(false).map(({ words, stdin, writes }) => ({
+  return new Parser(source).list(false).map(({ words, stdin, writes, expands }) => ({
     words,
     ...(stdin ? { stdin } : {}),
     ...(writes ? { writes } : {}),
+    ...(expands ? { expands } : {}),
   }));
 }
 
@@ -39,7 +42,7 @@ export function output(command: SimpleCommand): string | undefined {
   }
   if (name === "echo") {
     let newline = true;
-    let escapes = false;
+    let escapes: boolean | undefined;
     while (args.length > 0 && /^-[neE]+$/.test(args[0]!)) {
       const flags = args.shift()!;
       if (flags.includes("n")) newline = false;
@@ -47,6 +50,11 @@ export function output(command: SimpleCommand): string | undefined {
       if (flags.includes("E")) escapes = false;
     }
     const text = args.join(" ");
+    // A plain echo reads backslashes in zsh, and in bash with xpg_echo, but not in bash by default, so what it prints
+    // isn't known.
+    if (escapes === undefined && text.includes("\\")) return undefined;
+    // zsh's echo drops a lone "-" before its text, and bash's prints it.
+    if (args[0] === "-") return undefined;
     return (escapes ? unescape(text) : text) + (newline ? "\n" : "");
   }
   if (name === "printf") {
@@ -72,6 +80,7 @@ interface Draft {
   words: string[];
   stdin?: Stdin;
   writes?: Write[];
+  expands?: true;
   pipedFrom?: Draft;
 }
 
@@ -79,7 +88,9 @@ interface Heredoc {
   delimiter: string;
   quoted: boolean;
   stripTabs: boolean;
-  draft: Draft;
+  // The command's input, which the body fills when the heredoc is on standard input. A later redirection of the
+  // command's input replaces it, as it does in the shell.
+  slot?: { text: string };
 }
 
 class Parser {
@@ -143,7 +154,15 @@ class Parser {
         const last = out[out.length - 1];
         if ((op === "|" || op === "|&") && last) current.pipedFrom = last;
       } else {
-        current.words.push(this.word().text);
+        const word = this.word();
+        // {name} written against a redirection has the shell open a new descriptor and name it, as in {fd}<<<'…'.
+        if (!word.quoted && /^\{[A-Za-z_]\w*\}$/.test(word.text) && /^(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/.test(s.slice(this.i, this.i + 3))) {
+          this.redirect(current, true);
+        } else {
+          current.words.push(word.text);
+          // A lone { opens a group.
+          if (word.expands && word.text !== "{") current.expands = true;
+        }
       }
     }
     finish();
@@ -155,20 +174,29 @@ class Parser {
     return out;
   }
 
-  // A redirection, with any file descriptor in front of it, as in 2>&1. A heredoc's body is read when its line ends.
-  private redirect(current: Draft) {
+  // A redirection, with any file descriptor in front of it, as in 2>&1, or a {name} that has the shell open a new
+  // one. A heredoc's body is read when its line ends.
+  private redirect(current: Draft, named = false) {
     const m = REDIRECT.exec(this.s.slice(this.i, this.i + 8))!;
-    const fd = m[1]!;
+    const fd = named ? "new" : m[1]!;
     const op = m[2]!;
     this.i += m[0].length;
     while (this.s[this.i] === " " || this.s[this.i] === "\t") this.i++;
-    const target = this.word();
+    const target = /^[<>]\(/.test(this.s.slice(this.i, this.i + 2))
+      ? { text: this.processSubstitution(), quoted: false, expands: false }
+      : this.word();
+    const input = fd === "" || fd === "0";
     if (op === "<<" || op === "<<-") {
-      this.pending.push({ delimiter: target.text, quoted: target.quoted, stripTabs: op === "<<-", draft: current });
+      const slot = input ? { text: "" } : undefined;
+      if (slot) current.stdin = slot;
+      this.pending.push({ delimiter: target.text, quoted: target.quoted, stripTabs: op === "<<-", ...(slot ? { slot } : {}) });
     } else if (op === "<<<") {
-      current.stdin = { text: target.text + "\n" };
-    } else if (op === "<" && (fd === "" || fd === "0")) {
+      if (input) current.stdin = { text: target.text + "\n" };
+    } else if (op === "<" && input) {
       current.stdin = { file: target.text };
+    } else if ((input && (op === "<>" || op === "<&")) || (fd === "0" && op.startsWith(">"))) {
+      // Standard input from another descriptor, or a file opened another way: what it reads isn't known.
+      current.stdin = { text: unknown(`the input ${fd}${op}${target.text} gives`) };
     } else if ((op === ">" || op === ">|" || op === ">>") && (fd === "" || fd === "1")) {
       (current.writes ??= []).push({ file: target.text, append: op === ">>" });
     } else if (op === "&>" || op === "&>>") {
@@ -191,21 +219,22 @@ class Parser {
         lines.push(line + "\n");
       }
       const body = lines.join("");
-      if (heredoc.quoted) {
-        heredoc.draft.stdin = { text: body };
-      } else {
+      let text = body;
+      if (!heredoc.quoted) {
         const expanded = new Parser(body);
-        heredoc.draft.stdin = { text: expanded.doubleQuoted(true) };
+        text = expanded.doubleQuoted(true);
         this.substituted.push(...expanded.substituted);
       }
+      if (heredoc.slot) heredoc.slot.text = text;
     }
     this.pending = [];
   }
 
-  word(): { text: string; quoted: boolean } {
+  word(): { text: string; quoted: boolean; expands: boolean } {
     const s = this.s;
     let text = "";
     let quoted = false;
+    let expands = false;
     while (this.i < s.length) {
       const c = s[this.i]!;
       if (META.has(c)) break;
@@ -234,11 +263,12 @@ class Parser {
       } else if (c === "`") {
         text += this.backtick();
       } else {
+        if ("*?[{".includes(c)) expands = true;
         text += c;
         this.i++;
       }
     }
-    return { text, quoted };
+    return { text, quoted, expands };
   }
 
   // The inside of "…", up to and past its closing quote. A heredoc's body reads the same way, to its end, with

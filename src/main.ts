@@ -713,6 +713,22 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `single-quote the script so the outer shell leaves it alone, or run its commands directly, and try again.\n`
     );
   }
+  const reads = posts.find((p) => p.unreadInput !== undefined)?.unreadInput;
+  if (reads !== undefined) {
+    return (
+      `second-read: \`${reads}\` reads its script from input second-read can't read, so it can't tell which ` +
+      `commands run or what they post.\nNothing was posted; pass the script with -c, or run its commands directly, ` +
+      `and try again.\n`
+    );
+  }
+  const shell = posts.find((p) => p.unreadShell !== undefined)?.unreadShell;
+  if (shell !== undefined) {
+    return (
+      `second-read: it can't find the script \`${shell}\` runs, so it can't tell which commands run or what they ` +
+      `post.\nNothing was posted; give the script to bash, sh, zsh, dash or ksh with -c and options written out, ` +
+      `write a script file's path out or cd to its folder first, or run its commands directly, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (
