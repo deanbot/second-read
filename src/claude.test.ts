@@ -404,6 +404,37 @@ test("bashPosts reads a word the shell fills in before a shell's script as one i
   assert.deepEqual(texts(`zsh -b -c 'git commit -m M'`), []);
 });
 
+test("bashPosts reads zsh's =name command word as that name, and =(…) as <(…)", () => {
+  const message = [["this commit message", "M"]];
+  for (const command of [
+    `=git commit -m M`,
+    `=GIT commit -m M`,
+    `A=1 =git commit -m M`,
+    `sudo =git commit -m M`,
+    `=env =git commit -m M`,
+    `=bash -c 'git commit -m M'`,
+    `echo 'git commit -m M' | =bash`,
+    `=echo 'git commit -m M' | bash`,
+    // The commands inside =(…) run first, as those inside <(…) do.
+    `cat =(git commit -m M)`,
+    // A lone = is a word, and name=(…) an array.
+    `[ x = y ] || git commit -m M`,
+    `bash -c 'a=(1 2); git commit -m M'`,
+  ]) {
+    assert.deepEqual(texts(command), message, command);
+  }
+  assert.ok(bashPosts(`=$G commit -m M`, repo, home)[0]?.unreadName !== undefined);
+  // Where a shell would run =(…) as its script, it's a word the parser can't read past, and elsewhere its text is
+  // unknown.
+  assert.ok(unreadShell(`bash =(echo 'git commit -m M')`) !== undefined);
+  assert.ok(unreadShell(`=bash =(echo 'git commit -m M')`) !== undefined);
+  // An applet given as =sh is busybox's sh, a shell whose options aren't read.
+  assert.ok(unreadShell(`busybox =sh -c 'git commit -m M'`) !== undefined);
+  assert.ok(unreadInput(`bash < =(echo 'git commit -m M')`) !== undefined);
+  assert.ok(texts(`git commit -F =(echo M)`)[0]?.[1]?.includes(UNKNOWN));
+  assert.ok(bashPosts(`=(echo git) commit -m M`, repo, home)[0]?.unreadName !== undefined);
+});
+
 test("bashPosts reads a script file that names the shell's input as that input", () => {
   const message = [["this commit message", "M"]];
   for (const command of [

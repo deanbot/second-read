@@ -317,7 +317,10 @@ as the next word. bash's `time` may also time a `{ … }` group or a `!` pipelin
 or `watch` runs through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in
 front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
-`"$TOOLS"/git`, is read as that command. A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any
+`"$TOOLS"/git`, is read as that command. A command line is read by bash's syntax, plus two zsh forms: a command word
+`=git` is read as `git`, and `=(…)` as `<(…)`, whose commands are read and whose file's text isn't known, so a shell
+given one as its script is denied as one it can't find. A script for `sh -c`, `eval`, `watch`, `flock -c` or
+`script -c` with any
 part the outer shell fills in, such as `bash -c "echo $X"`, is denied the same way, since that part becomes script
 text; single-quote the script so the outer shell leaves it alone, or run its commands directly. A shell's options
 are read before its `-c` script, as in `bash -lc '…'` or `zsh -oerrexit -c '…'`, each as that shell's own

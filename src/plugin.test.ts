@@ -173,11 +173,20 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   assert.match(hook(bash(`tcsh -c 'git commit -m M'`)).reason, /it can't find the script `tcsh -c` runs/);
   assert.match(hook(bash(`busybox sh -c 'git commit -m M'`)).reason, /it can't find the script `busybox sh -c` runs/);
   assert.match(hook(bash(`bash $F 'git commit -m M'`)).reason, /it can't find the script `bash \$F` runs/);
+  assert.match(
+    hook(bash(`bash =(echo 'git commit -m M')`)).reason,
+    /it can't find the script `bash =\(echo 'git commit -m M'\)` runs/,
+  );
+  assert.match(hook(bash(`=$G commit -m "${CLEAN}"`)).reason, /the command name `=\$G` is filled in by the shell/);
   for (const command of [
     `zsh -O -c 'git commit -m "${LEAKY}"'`,
     `ksh -T 1 -c 'git commit -m "${LEAKY}"'`,
     `bash /dev/stdin <<< 'git commit -m "${LEAKY}"'`,
     `bash <<< 'git commit -m "${LEAKY}"' 3<<< 'echo ok'`,
+    `=git commit -m "${LEAKY}"`,
+    `sudo =git commit -m "${LEAKY}"`,
+    `=bash -c 'git commit -m "${LEAKY}"'`,
+    `cat =(git commit -m "${LEAKY}")`,
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }

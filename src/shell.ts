@@ -36,7 +36,9 @@ export function parseShell(source: string): SimpleCommand[] {
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
 export function output(command: SimpleCommand): string | undefined {
-  const [name, ...args] = command.words;
+  const [written, ...args] = command.words;
+  // zsh runs =echo as echo.
+  const name = written?.replace(/^=(?=.)/, "");
   if ((name === "cat" && args.every((a) => a === "-")) || name === "tee") {
     return command.stdin && "text" in command.stdin ? command.stdin.text : undefined;
   }
@@ -143,7 +145,8 @@ class Parser {
         } else {
           this.i++;
         }
-      } else if ((c === "<" || c === ">") && s[this.i + 1] === "(") {
+      } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
+        // zsh's =(…) is a process substitution too, one that gives a file in place of a pipe.
         current.words.push(this.processSubstitution());
       } else if (REDIRECT.test(s.slice(this.i, this.i + 8))) {
         this.redirect(current);
@@ -182,7 +185,7 @@ class Parser {
     const op = m[2]!;
     this.i += m[0].length;
     while (this.s[this.i] === " " || this.s[this.i] === "\t") this.i++;
-    const target = /^[<>]\(/.test(this.s.slice(this.i, this.i + 2))
+    const target = /^[<>=]\(/.test(this.s.slice(this.i, this.i + 2))
       ? { text: this.processSubstitution(), quoted: false, expands: false }
       : this.word();
     const input = fd === "" || fd === "0";

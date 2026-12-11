@@ -644,9 +644,10 @@ const UNREAD_POSTER = unknown("a command second-read can't read");
 const UNREAD_NAME = unknown("a command name the shell fills in");
 
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
-// GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
+// GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too. zsh replaces a word
+// such as =git with the full path of the command it names.
 function commandName(word: string): string {
-  return basename(word).replace(/\.exe$/i, "").toLowerCase();
+  return basename(word.replace(/^=(?=.)/, "")).replace(/\.exe$/i, "").toLowerCase();
 }
 
 // A word as written, with the shell's parts shown as their source.
