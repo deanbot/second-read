@@ -259,6 +259,9 @@ test("the hook checks the commands in case items and function bodies, and refuse
     `f() { case x in a) git commit -m "${LEAKY}";; esac; }; f`,
     `function f { (git commit -m "${LEAKY}"); }`,
     `for f in *.ts; do case "$f" in *.ts) git commit -m "${LEAKY}";; esac; done`,
+    `case "$1" in a) if [[ $2 =~ (x|y) ]]; then git commit -m "${LEAKY}"; fi;; esac`,
+    `time case x in a) git commit -m "${LEAKY}";; esac`,
+    `echo x(a|')'); git commit -m "${LEAKY}"`,
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }
@@ -269,6 +272,11 @@ test("the hook checks the commands in case items and function bodies, and refuse
     [`for x (a b) git commit -m "${CLEAN}"`, "for x ("],
     [`if [[ -n x ]] git commit -m "${CLEAN}"`, "]] git"],
     [`{ :; } always { git commit -m "${CLEAN}"; }`, "} always {"],
+    [`{ : } always { git commit -m "${CLEAN}" }`, "} always"],
+    [`if (false) { : } else { git commit -m "${CLEAN}" }`, "} else"],
+    [`ls *(e:'git commit -m M':)`, "*(e:'git commit -m M':)"],
+    [`echo "\${x:-$(git commit -m M)}"`, "${x:-$(git commit -m M)}"],
+    [`((git commit -m M); :)`, "((git commit -m M); :)"],
   ] as const) {
     const reason = hook(bash(command)).reason;
     assert.ok(reason.includes(`it can't read the shell syntax at \`${form}\``), command);
@@ -359,6 +367,11 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `export ZDOTDIR=../public; zsh -c 'git commit -m "${LEAKY}"'`,
     `export BASH_ENV+=../public/env.sh; bash -c 'git commit -m "${LEAKY}"'`,
     `declare -x ZDOTDIR+=../public; zsh -c 'git commit -m "${LEAKY}"'`,
+    // A cd in a compound command, after which the folder isn't known.
+    `f() { cd ../public; }; f; git commit -m "${LEAKY}"`,
+    `case x in a) cd ../public;; esac; git commit -m "${LEAKY}"`,
+    `(cd ../public && git commit -m "${LEAKY}")`,
+    `f() { git commit -m "${LEAKY}"; }; cd ../public; f`,
     `exec -l bash -c 'git commit -m "${LEAKY}"'`,
     `exec -a -bash bash -c 'git commit -m "${LEAKY}"'`,
     `env -a -bash bash -c 'git commit -m "${LEAKY}"'`,

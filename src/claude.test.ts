@@ -389,7 +389,7 @@ test("bashPosts reads shell syntax the parser doesn't read as unread, and everyd
     [`function f g { git commit -m M; }`, "function f g"],
     [`for x (a b) git commit -m M`, "for x ("],
     [`select x (a b) git commit -m M`, "select x ("],
-    [`for ((i = 0; i < 1; i++)) git commit -m M`, "for git commit"],
+    [`for ((i = 0; i < 1; i++)) git commit -m M`, "for ((…)) git"],
     [`if [[ -n x ]] git commit -m M`, "]] git"],
     [`while [[ -n x ]] { git commit -m M; }`, "]] {"],
     [`f() { coproc git commit -m M; }`, "coproc git commit"],
@@ -434,6 +434,58 @@ test("bashPosts reads a command word with parentheses after its text as a name t
   assert.equal(bashPosts(`git commit -m M(x)`, repo, home)[0]?.unreadWord, "M(x)");
   assert.equal(bashPosts(`gh pr comment 1 -b B(x)`, repo, home)[0]?.unreadWord, "B(x)");
   assert.deepEqual(texts(`git commit -m 'M(x)'`), [["this commit message", "M(x)"]]);
+});
+
+test("bashPosts reads a cd in a compound command as holding to its end, and the folder after it as not known", () => {
+  const commit = (command: string) => {
+    const post = bashPosts(command, repo, home).find((p) => p.text === "M");
+    return [post?.cwd, post?.message];
+  };
+  assert.deepEqual(commit(`cd "$X"; git commit -m M`), [repo, undefined]);
+  for (const command of [
+    `f() { cd /elsewhere; }; git commit -m M`,
+    `f() { cd /elsewhere; }; f; git commit -m M`,
+    `function f { cd /elsewhere; }; git commit -m M`,
+    `f() {\n  cd /elsewhere\n}\ngit commit -m M`,
+    `f() { cd /elsewhere }; git commit -m M`,
+    `f() cd /elsewhere; git commit -m M`,
+    `f() if a; then cd /elsewhere; fi; git commit -m M`,
+    `case x in b) cd /elsewhere;; esac; git commit -m M`,
+    `case x in\n  b)\n    cd /elsewhere\n    ;;\nesac\ngit commit -m M`,
+    `case x in b) cd /elsewhere;; c) git commit -m M;; esac`,
+    `{ cd /elsewhere; }; git commit -m M`,
+    `(cd /elsewhere); git commit -m M`,
+    `x=$(cd /elsewhere && pwd); git commit -m M`,
+    "x=`cd /elsewhere`; git commit -m M",
+    // A function's body runs where it's called, so a cd after it counts too.
+    `f() { git commit -m M; }; cd /elsewhere; f`,
+  ]) {
+    assert.deepEqual(commit(command), [repo, undefined], command);
+  }
+  // To the end of its own, the cd holds.
+  for (const command of [`(cd /elsewhere && git commit -m M)`, `{ cd /elsewhere; (git commit -m M); }`]) {
+    assert.deepEqual(commit(command), ["/elsewhere", undefined], command);
+  }
+  // With no cd in one, and after a cd in an if or a loop, as before.
+  assert.deepEqual(commit(`(a); f() { b; }; git commit -m M`), [repo, true]);
+  assert.deepEqual(commit(`cd /elsewhere; f() { git commit -m M; }`), ["/elsewhere", true]);
+  assert.deepEqual(commit(`if a; then cd /elsewhere; fi; git commit -m M`), ["/elsewhere", true]);
+});
+
+test("bashPosts reads what goes into or out of a compound command as text it doesn't know", () => {
+  for (const command of [
+    `case $x in a) echo one;; esac | gh pr comment 1 -F -`,
+    `f() { echo one; } | gh pr comment 1 -F -`,
+    `{ echo one; echo two; } | gh pr comment 1 -F -`,
+    `echo X | (gh pr comment 1 -F -)`,
+    `{ gh pr comment 1 -F -; } <<EOF\nX\nEOF`,
+    `f() { gh pr comment 1 -F -; }; echo X | f`,
+    `{ echo one; echo two; } > made.md; gh pr comment 1 -F made.md`,
+  ]) {
+    const post = bashPosts(command, repo, home).find((p) => p.kind === "comment");
+    assert.ok(post?.text.startsWith(UNKNOWN), command);
+  }
+  assert.ok(bashPosts(`echo 'git commit -m M' | { bash; }`, repo, home)[0]?.unreadInput !== undefined);
 });
 
 test("bashPosts reads export, declare and their appends of a startup file's variable as moving where git runs", () => {

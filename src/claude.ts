@@ -5,7 +5,8 @@ import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
 import {
-  equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END, unknown,
+  around, type Block, equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END,
+  unknown,
 } from "./shell.ts";
 
 export interface Post {
@@ -65,8 +66,21 @@ const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "wo
 
 function scriptPosts(script: string, cwd: string, home: string, written: Written, state: { steered: boolean }): Post[] {
   const posts: Post[] = [];
-  let dir = cwd;
+  // The folder in effect in the script, and in each compound command that changes it. After one that does, the folder
+  // it left is in effect again, but which folder the shell is in isn't known.
+  const folders = new Map<Block | undefined, string>([[undefined, cwd]]);
+  let bodies = false;
   for (const command of parseShell(script)) {
+    const { block } = command;
+    let from = block;
+    while (!folders.has(from)) from = from?.parent;
+    const dir = folders.get(from)!;
+    // A function's body runs in the folder its call is made from.
+    if (around(block, (b) => b.body)) bodies = true;
+    const moves = (folder?: string) => {
+      if (folder !== undefined) folders.set(block, folder);
+      if (folder === undefined || block !== undefined || bodies) state.steered = true;
+    };
     if (command.unread !== undefined) {
       const syntax = shown(command.unread);
       posts.push({ where: "this command", kind: "commit", text: unknown(syntax), cwd: dir, unreadSyntax: syntax });
@@ -90,12 +104,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const shell = shellOf(name, args);
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
-      if (target === undefined) dir = home;
-      else if (target !== "-" && !target.includes(UNKNOWN)) dir = resolve(dir, target.replace(/^~(?=\/|$)/, home));
+      if (target === undefined) moves(home);
+      else if (target !== "-" && !target.includes(UNKNOWN)) moves(resolve(dir, target.replace(/^~(?=\/|$)/, home)));
       // The folder the rest runs in isn't known, so neither is the repository a message goes to.
-      else state.steered = true;
+      else moves();
     } else if (name === "popd") {
-      state.steered = true;
+      moves();
     } else if (shell !== undefined) {
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
       const expands = !!command.expands;
@@ -133,7 +147,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     for (const { file, append } of files) {
       if (file.includes(UNKNOWN)) continue;
       const path = resolve(dir, file);
-      written.set(path, printed !== undefined && !append ? printed : unknown(`what ${words.join(" ")} writes to ${file}`));
+      written.set(path, printed !== undefined && !append ? printed : unknown(`what ${words.join(" ") || "a compound command"} writes to ${file}`));
     }
   }
   return posts;
