@@ -35,6 +35,8 @@ export interface Block {
   parent?: Block | undefined;
   // Whether a cd in it is read as holding only to its end: in all but an if and a loop.
   scoped: boolean;
+  // A subshell or a substitution, where a cd never moves the folder of what follows it.
+  isolated?: boolean;
   // A function's body, which runs when it's called, with the folder and the input it has then.
   body?: boolean;
   // Whether it takes input from a pipe or a redirection, which its commands share in a way that isn't known.
@@ -95,18 +97,12 @@ const ARRAY = /^[A-Za-z_][A-Za-z0-9_]*\+?=$/;
 const DECLARES = new Set(["declare", "typeset", "local", "export", "readonly"]);
 
 // Whether a group in a glob, given as its inside in `bare` form (see pattern), can be zsh glob qualifiers that name a
-// command: e with a string, or + with a name. A group with an unquoted | or ( isn't qualifiers, unless it has e: or +.
+// command: e with a string, or + with a name. A group with an unquoted | or ( isn't qualifiers, unless it has e: or +, or starts
+// with the #q that marks them.
 function namesCommand(inside: string): boolean {
-  return /^\+|e:|\+[^\d|(+]/.test(inside) || (!/[|(]/.test(inside) && /e[^]/.test(inside));
+  const marked = inside.startsWith("#q");
+  return /^\+|e:|\+[^\d|(+]/.test(inside) || ((marked || !/[|(]/.test(inside)) && /e[^]/.test(inside));
 }
-
-// What makes ((…)) or $((…)) more than arithmetic the parser can step over: a command's substitution or a quote.
-const SUBSTITUTES = /\$\(|`/;
-const QUOTES = /['"]/;
-// Separators that ((…)) has when it's a subshell in a subshell.
-const SEPARATES = /[;|\n]|&&/;
-// $((…)) with nothing of those in it, which may sit inside ${…} or another $((…)).
-const PLAIN_ARITHMETIC = /\$\(\([^()'"`;]*\)\)/g;
 
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
@@ -270,20 +266,21 @@ class Parser {
     let brace = false;
 
     // The block of a compound command that starts here, which takes the input of the pipe it's in.
-    const start = (scoped: boolean): Block => {
+    const start = (scoped: boolean, isolated = false): Block => {
       const input = current.pipedFrom !== undefined;
-      const block: Block = { parent: this.block, scoped: scoped || header, body: header, input };
+      const block: Block = { parent: this.block, scoped: scoped || header, body: header, input, isolated };
       header = false;
       current.pipedFrom = undefined;
       return block;
     };
-    const close = (keyword: string) => {
+    const close = (keyword: string): boolean => {
       const k = open.findLastIndex((b) => b.close === keyword);
-      if (k < 0) return;
+      if (k < 0) return false;
       const { block } = open[k]!;
       open = open.slice(0, k);
       this.block = block.parent;
       current.ended = block;
+      return true;
     };
     const inside = <T>(block: Block, read: () => T): T => {
       this.block = block;
@@ -303,8 +300,13 @@ class Parser {
       out.push(...this.substituted.splice(0));
       const { words, patterns } = current;
       current.block = current.body ?? this.block;
+      // The files a group closed by a } among a command's words writes, which are the group's and not the command's.
+      let writes: Write[] | undefined;
       if (brace) {
-        close("}");
+        if (close("}")) {
+          writes = current.writes;
+          delete current.writes;
+        }
         brace = false;
       }
       if (current.ended && current.stdin) {
@@ -330,6 +332,7 @@ class Parser {
         patterns.splice(0, drop);
       }
       if (words.length > 0 || current.stdin || (current.ended && current.writes)) out.push(current);
+      if (writes) out.push({ words: [], patterns: [], writes, block: this.block });
       const ended = current.body ?? current.ended;
       current = { words: [], patterns: [] };
       return ended;
@@ -364,14 +367,14 @@ class Parser {
         const own = current.words.slice(k);
         const loop = own.length === 1 && own[0] === "for";
         if (s.startsWith("((", this.i) && (position || loop)) {
-          this.arithmetic(loop ? SUBSTITUTES : new RegExp(`${SUBSTITUTES.source}|${QUOTES.source}|${SEPARATES.source}`));
+          this.arithmetic(loop);
           if (loop) current.closed = "for ((…))";
-        } else if (position) {
+        } else if (position && !this.definition()) {
           const at = this.i++;
-          out.push(...inside(start(true), () => this.list(")")));
+          out.push(...inside(start(true, true), () => this.list(")")));
           this.closes(at, ")");
-        } else if (this.definition() && (own.length === 1 || (own.length === 2 && own[0] === "function"))) {
-          // A function's header, NAME () or function NAME (): its body, which follows, is read as commands.
+        } else if (this.definition() && (own.length <= 1 || (own.length === 2 && own[0] === "function"))) {
+          // A function's header, NAME (), function NAME () or zsh's (): its body, which follows, is read as commands.
           current.words.length = current.patterns.length = k;
           header = true;
           this.i = s.indexOf(")", this.i) + 1;
@@ -474,18 +477,82 @@ class Parser {
     }
   }
 
-  // Past a ((…)) or the ((…)) of $((…)), which names no command. One whose inside has what `refused` looks for, or
-  // whose inner parentheses close before the outer ones, so it's a subshell in a subshell, isn't read.
-  private arithmetic(refused: RegExp) {
+  // Past a ((…)) or the ((…)) of $((…)), keeping the commands of the substitutions in it. Where the two parentheses
+  // that close it aren't together, it's a subshell in a subshell, which isn't read; nor is one with a quote, unless
+  // `quotes` allows it, or one with a '…' that has more than plain text in it.
+  private arithmetic(quotes: boolean) {
     const s = this.s;
     const start = this.i;
-    this.i++;
-    this.skipParens();
-    const closed = s[this.i] === ")";
+    let depth = 0;
+    this.i += 2;
+    while (this.i < s.length) {
+      const c = s[this.i]!;
+      if (c === "$") this.dollar(true);
+      else if (c === "`") this.backtick();
+      else if (c === '"' && quotes) {
+        this.i++;
+        this.doubleQuoted(false);
+      } else if (c === "'" || c === '"') {
+        const plain = quotes ? /^'[^'"()$`]*'/.exec(s.slice(this.i)) : null;
+        if (plain === null) break;
+        this.i += plain[0].length;
+      } else if (c === ")" && depth === 0) {
+        if (s[this.i + 1] !== ")") break;
+        this.i += 2;
+        return;
+      } else {
+        if (c === "(") depth++;
+        if (c === ")") depth--;
+        this.i += c === "\\" ? 2 : 1;
+      }
+    }
     this.i = start;
     this.skipParens();
-    const text = s.slice(start, this.i);
-    if (!closed || refused.test(text.slice(1).replace(PLAIN_ARITHMETIC, ""))) this.unread.push(brief(text));
+    this.unread.push(brief(s.slice(start, this.i)));
+  }
+
+  // Past a ${…}, from its $, keeping the commands of the substitutions in it. Inside "…" or a heredoc (`quoted`), a '
+  // is plain text and <(…) is no substitution.
+  private expansion(quoted: boolean) {
+    const s = this.s;
+    const start = this.i;
+    this.i += 2;
+    // Whether it removes or replaces a pattern, whose '…' quotes inside "…" too.
+    const removes = /^(\w*|[@*#?$!-])(\[[^\]]*\])?[#%/]/.test(s.slice(this.i));
+    // The plain { in it, which zsh pairs with a } and bash doesn't.
+    let braces = 0;
+    // The end of the last '…' read as plain text, whose closing ' opens no other.
+    let plain = 0;
+    while (this.i < s.length && s[this.i] !== "}") {
+      const c = s[this.i]!;
+      if (c === "\\") this.i += 2;
+      else if (c === "$" && s[this.i + 1] === "'" && !quoted) this.ansiC();
+      else if (c === "$") this.dollar(quoted);
+      else if (c === "`") this.backtick();
+      else if (c === '"') {
+        this.i++;
+        this.doubleQuoted(false);
+      } else if (c === "'" && !quoted) {
+        const end = s.indexOf("'", this.i + 1);
+        this.i = end < 0 ? s.length : end + 1;
+      } else if (c === "'" && removes && this.i >= plain) {
+        const text = /^'[^']*'/.exec(s.slice(this.i))?.[0] ?? "";
+        // With no " in it, it reads the same as plain text. With one, only where nothing else in it counts.
+        if (text.includes('"') && /[}$`]/.test(text)) this.unread.push(brief(s.slice(start)));
+        plain = this.i + text.length;
+        this.i = text.includes('"') ? plain : this.i + 1;
+      } else if (!quoted && "<>=".includes(c) && s[this.i + 1] === "(") {
+        this.processSubstitution();
+      } else {
+        if (c === "{") braces++;
+        this.i++;
+      }
+    }
+    this.closes(start, "}");
+    if (quoted || braces === 0) return;
+    // Both shells read the same text only where the } that zsh pairs come right after the first.
+    if (s.startsWith("}".repeat(braces), this.i)) this.i += braces;
+    else this.unread.push(brief(s.slice(start)));
   }
 
   // Whether the text from a ( is (), with blanks between, as a function's header has it.
@@ -677,7 +744,7 @@ class Parser {
       } else if (c === "$" && s[this.i + 1] === '"') {
         this.i++;
       } else if (c === "$") {
-        written(this.dollar());
+        written(this.dollar(false));
       } else if (c === "`") {
         written(this.backtick());
       } else {
@@ -746,7 +813,7 @@ class Parser {
         text += s[this.i + 1];
         this.i += 2;
       } else if (c === "$") {
-        text += this.dollar();
+        text += this.dollar(true);
       } else if (c === "`") {
         text += this.backtick();
       } else {
@@ -759,18 +826,18 @@ class Parser {
 
   // $name, ${…}, $((…)) and $(…). A command substitution is read when its command only prints what it's given, as
   // in "$(cat <<'EOF' … EOF)", and shell strips the newlines it ends with.
-  private dollar(): string {
+  private dollar(quoted: boolean): string {
     const s = this.s;
     const start = this.i;
     const next = s[this.i + 1] ?? "";
     if (s.startsWith("$((", this.i)) {
       this.i++;
-      this.arithmetic(new RegExp(`${SUBSTITUTES.source}|${QUOTES.source}`));
+      this.arithmetic(true);
       return unknown(s.slice(start, this.i));
     }
     if (next === "(") {
       this.i += 2;
-      const block: Block = { parent: this.block, scoped: true };
+      const block: Block = { parent: this.block, scoped: true, isolated: true };
       const inner = this.inner(() => this.list(")"), block);
       this.closes(start, ")");
       // What a command inside a compound one prints isn't known to be all the substitution gives.
@@ -778,16 +845,8 @@ class Parser {
       return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
     }
     if (next === "{") {
-      let depth = 0;
-      for (this.i++; this.i < s.length; this.i++) {
-        if (s[this.i] === "{") depth++;
-        if (s[this.i] === "}" && --depth === 0) break;
-      }
-      this.i++;
-      const text = s.slice(start, this.i);
-      // The commands of a substitution in ${…} aren't read.
-      if (/\$\(|`|[<>]\(/.test(text.replace(PLAIN_ARITHMETIC, ""))) this.unread.push(brief(text));
-      return unknown(text);
+      this.expansion(quoted);
+      return unknown(s.slice(start, this.i));
     }
     if (/[A-Za-z_]/.test(next)) {
       this.i++;
@@ -831,7 +890,10 @@ class Parser {
   }
 
   // The commands a substitution runs, kept to run ahead of the command it's in.
-  private inner(read: () => Draft[], block: Block = { parent: this.block, scoped: true }): Draft[] {
+  private inner(
+    read: () => Draft[],
+    block: Block = { parent: this.block, scoped: true, isolated: true },
+  ): Draft[] {
     const outer = this.substituted;
     this.substituted = [];
     this.block = block;

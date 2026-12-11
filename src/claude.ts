@@ -1,7 +1,7 @@
 // What a Claude Code tool call would post: the text of gh and git commands run through Bash, and the text of a
 // GitHub tool from an MCP server.
 import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
 import {
@@ -44,7 +44,7 @@ export interface Post {
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
 export function bashPosts(command: string, cwd: string, home: string): Post[] {
   const state = { steered: false };
-  const posts = scriptPosts(command, cwd, home, new Map(), state);
+  const posts = scriptPosts(command, cwd, home, { texts: new Map() }, state);
   // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
   // or change its remotes first has every message checked now.
   if (state.steered) for (const post of posts) delete post.message;
@@ -53,7 +53,11 @@ export function bashPosts(command: string, cwd: string, home: string): Post[] {
 
 // The hook runs before the command does, so a file the command writes on its way to posting it is read from the
 // command, never from disk, where it may not exist yet or may hold an older text.
-type Written = Map<string, string>;
+interface Written {
+  texts: Map<string, string>;
+  // Whether the folder a relative path is in isn't known, so neither is the file's text.
+  unsure?: boolean;
+}
 
 // An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
 const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)\+?=/;
@@ -66,20 +70,33 @@ const GIT_SETUP = new Set(["remote", "config", "init", "clone", "submodule", "wo
 
 function scriptPosts(script: string, cwd: string, home: string, written: Written, state: { steered: boolean }): Post[] {
   const posts: Post[] = [];
-  // The folder in effect in the script, and in each compound command that changes it. After one that does, the folder
-  // it left is in effect again, but which folder the shell is in isn't known.
-  const folders = new Map<Block | undefined, string>([[undefined, cwd]]);
+  // The folder in effect in the script, and in each compound command that changes it, with whether it's surely the one
+  // the shell is in. After a subshell or a substitution the folder is the one before it. After a cd in a group, a case
+  // item or a function's body, it isn't sure.
+  const folders = new Map<Block | undefined, { dir: string; sure: boolean }>();
+  folders.set(undefined, { dir: cwd, sure: !written.unsure });
+  const folderOf = (block: Block | undefined) => {
+    let from = block;
+    while (!folders.has(from)) from = from?.parent;
+    return folders.get(from)!;
+  };
   let bodies = false;
   for (const command of parseShell(script)) {
     const { block } = command;
-    let from = block;
-    while (!folders.has(from)) from = from?.parent;
-    const dir = folders.get(from)!;
+    const { dir, sure } = folderOf(block);
+    const files: Written = { texts: written.texts, unsure: !sure };
     // A function's body runs in the folder its call is made from.
     if (around(block, (b) => b.body)) bodies = true;
-    const moves = (folder?: string) => {
-      if (folder !== undefined) folders.set(block, folder);
-      if (folder === undefined || block !== undefined || bodies) state.steered = true;
+    const moves = (folder?: string, absolute = false) => {
+      if (folder !== undefined) folders.set(block, { dir: folder, sure: sure || absolute });
+      if (folder === undefined || bodies) state.steered = true;
+      for (let b = block; b !== undefined && !b.isolated; ) {
+        let outer = b.parent;
+        while (outer !== undefined && !outer.scoped) outer = outer.parent;
+        folders.set(outer, { ...folderOf(outer), sure: false });
+        state.steered = true;
+        b = outer;
+      }
     };
     if (command.unread !== undefined) {
       const syntax = shown(command.unread);
@@ -104,8 +121,11 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const shell = shellOf(name, args);
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
-      if (target === undefined) moves(home);
-      else if (target !== "-" && !target.includes(UNKNOWN)) moves(resolve(dir, target.replace(/^~(?=\/|$)/, home)));
+      if (target === undefined) moves(home, true);
+      else if (target !== "-" && !target.includes(UNKNOWN)) {
+        const to = target.replace(/^~(?=\/|$)/, home);
+        moves(resolve(dir, to), isAbsolute(to));
+      }
       // The folder the rest runs in isn't known, so neither is the repository a message goes to.
       else moves();
     } else if (name === "popd") {
@@ -113,12 +133,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (shell !== undefined) {
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
       const expands = !!command.expands;
-      posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, written, state));
+      posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, files, state));
     } else if (name === "source" || name === ".") {
-      posts.push(...sourcePosts(words[0]!, args, stdin, !!command.expands, dir, home, written, state));
+      posts.push(...sourcePosts(words[0]!, args, stdin, !!command.expands, dir, home, files, state));
     } else if (name === "eval") {
       const script = args.join(" ");
-      posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
+      posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, files, state));
     } else if (words[0] === UNREAD_POSTER) {
       const [, wrapper, option] = words as [string, string, string];
       posts.push({
@@ -131,23 +151,25 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (words[0] === UNREAD_NAME) {
       posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      const found = ghPosts(args, stdin, dir, written);
+      const found = ghPosts(args, stdin, dir, files);
       const word = ghPattern(args, argPatterns, found.length > 0);
       posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
       const word = gitPattern(args, argPatterns);
-      posts.push(...(word === undefined ? gitPosts(args, stdin, dir, written, state) : [unreadWord(word, dir)]));
+      posts.push(...(word === undefined ? gitPosts(args, stdin, dir, files, state) : [unreadWord(word, dir)]));
     }
     const printed = output({ ...command, words });
-    const files = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
+    const writes = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
     if (name === "tee") {
       const append = args.some((a) => /^-[^-]*a/.test(a) || a === "--append");
-      for (const file of args.filter((a) => !a.startsWith("-"))) files.push({ file, append, by: "tee" });
+      for (const file of args.filter((a) => !a.startsWith("-"))) writes.push({ file, append, by: "tee" });
     }
-    for (const { file, append } of files) {
+    for (const { file, append } of writes) {
       if (file.includes(UNKNOWN)) continue;
       const path = resolve(dir, file);
-      written.set(path, printed !== undefined && !append ? printed : unknown(`what ${words.join(" ") || "a compound command"} writes to ${file}`));
+      const known = printed !== undefined && !append && (sure || isAbsolute(file));
+      const by = words.join(" ") || "a compound command";
+      written.texts.set(path, known ? printed : unknown(`what ${by} writes to ${file}`));
     }
   }
   return posts;
@@ -817,8 +839,9 @@ function longName(given: string, options: Options): string | undefined {
 function reader(stdin: Stdin | undefined, dir: string, written: Written): (file: string) => string {
   const load = (file: string) => {
     if (file.includes(UNKNOWN)) return file;
+    if (written.unsure && !isAbsolute(file)) return unknown(file);
     const path = resolve(dir, file);
-    return written.get(path) ?? readFileSync(path, "utf8");
+    return written.texts.get(path) ?? readFileSync(path, "utf8");
   };
   return (file) => {
     if (file !== "-") return load(file);
@@ -990,6 +1013,7 @@ function gitPosts(
   state: { steered: boolean },
 ): Post[] {
   let dir = cwd;
+  let files = written;
   // Whether the repository the message goes to is surely the one at `dir`: no option before the command but a
   // -C the hook can follow.
   let plain = true;
@@ -998,8 +1022,10 @@ function gitPosts(
     const arg = args[i]!;
     if (arg === "-C") {
       const to = args[++i];
-      if (to !== undefined && !to.includes(UNKNOWN)) dir = resolve(dir, to);
-      else plain = false;
+      if (to !== undefined && !to.includes(UNKNOWN)) {
+        dir = resolve(dir, to);
+        if (isAbsolute(to)) files = { ...files, unsure: false };
+      } else plain = false;
     } else if (GIT_VALUE_OPTIONS.has(arg)) {
       i++;
       plain = false;
@@ -1010,7 +1036,7 @@ function gitPosts(
   if (command !== undefined && GIT_SETUP.has(command)) state.steered = true;
   const options = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
   if (options === undefined) return [];
-  return messages(args.slice(i + 1), options, reader(stdin, dir, written)).map(([where, text, label]) => ({
+  return messages(args.slice(i + 1), options, reader(stdin, dir, files)).map(([where, text, label]) => ({
     where,
     ...(label === undefined ? {} : { label }),
     kind: "commit",

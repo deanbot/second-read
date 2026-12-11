@@ -262,6 +262,8 @@ test("the hook checks the commands in case items and function bodies, and refuse
     `case "$1" in a) if [[ $2 =~ (x|y) ]]; then git commit -m "${LEAKY}"; fi;; esac`,
     `time case x in a) git commit -m "${LEAKY}";; esac`,
     `echo x(a|')'); git commit -m "${LEAKY}"`,
+    `echo "\${x:-$(git commit -m '${LEAKY}')}"`,
+    `echo $(( $(git commit -m '${LEAKY}') + 1 ))`,
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }
@@ -275,7 +277,6 @@ test("the hook checks the commands in case items and function bodies, and refuse
     [`{ : } always { git commit -m "${CLEAN}" }`, "} always"],
     [`if (false) { : } else { git commit -m "${CLEAN}" }`, "} else"],
     [`ls *(e:'git commit -m M':)`, "*(e:'git commit -m M':)"],
-    [`echo "\${x:-$(git commit -m M)}"`, "${x:-$(git commit -m M)}"],
     [`((git commit -m M); :)`, "((git commit -m M); :)"],
   ] as const) {
     const reason = hook(bash(command)).reason;

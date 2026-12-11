@@ -454,22 +454,79 @@ test("bashPosts reads a cd in a compound command as holding to its end, and the 
     `case x in\n  b)\n    cd /elsewhere\n    ;;\nesac\ngit commit -m M`,
     `case x in b) cd /elsewhere;; c) git commit -m M;; esac`,
     `{ cd /elsewhere; }; git commit -m M`,
-    `(cd /elsewhere); git commit -m M`,
-    `x=$(cd /elsewhere && pwd); git commit -m M`,
-    "x=`cd /elsewhere`; git commit -m M",
+    `(a; { cd /elsewhere; }; git commit -m M)`,
     // A function's body runs where it's called, so a cd after it counts too.
     `f() { git commit -m M; }; cd /elsewhere; f`,
   ]) {
     assert.deepEqual(commit(command), [repo, undefined], command);
   }
   // To the end of its own, the cd holds.
-  for (const command of [`(cd /elsewhere && git commit -m M)`, `{ cd /elsewhere; (git commit -m M); }`]) {
-    assert.deepEqual(commit(command), ["/elsewhere", undefined], command);
+  assert.deepEqual(commit(`(cd /elsewhere && git commit -m M)`), ["/elsewhere", true]);
+  assert.deepEqual(commit(`{ cd /elsewhere; (git commit -m M); }`), ["/elsewhere", undefined]);
+  // A subshell or a substitution doesn't move the folder after it.
+  for (const command of [
+    `(cd /elsewhere); git commit -m M`,
+    `(cd /elsewhere && make); git commit -m M`,
+    `x=$(cd /elsewhere && pwd); git commit -m M`,
+    "x=`cd /elsewhere`; git commit -m M",
+    `cat <(cd /elsewhere; a); git commit -m M`,
+  ]) {
+    assert.deepEqual(commit(command), [repo, true], command);
   }
   // With no cd in one, and after a cd in an if or a loop, as before.
   assert.deepEqual(commit(`(a); f() { b; }; git commit -m M`), [repo, true]);
   assert.deepEqual(commit(`cd /elsewhere; f() { git commit -m M; }`), ["/elsewhere", true]);
   assert.deepEqual(commit(`if a; then cd /elsewhere; fi; git commit -m M`), ["/elsewhere", true]);
+});
+
+test("bashPosts reads a relative file as unknown after a cd in a group, an item or a body, and as before after a subshell", () => {
+  const top = mkdtempSync(join(scratch, "folders-"));
+  const [here, other] = [join(top, "here"), join(top, "other")];
+  for (const folder of [here, other]) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, "msg"), `from ${folder}`);
+  }
+  const text = (command: string) => bashPosts(command, here, home).at(-1)?.text;
+  const body = (file: string) => `gh pr comment 1 --body-file ${file}`;
+  for (const before of [
+    `{ cd ${other}; }`,
+    `{ cd ../other; }`,
+    `{ cd ${other} }`,
+    `case x in a) cd ${other};; esac`,
+    `case x in\n  a)\n    cd ${other}\n    ;;\nesac`,
+    `f() { cd ${other}; }; f`,
+    `f() {\n  cd ${other}\n}\nf`,
+    `if a; then { cd ${other}; }; fi`,
+    `{ { cd ${other}; }; }`,
+    `{ cd "$X"; }`,
+    `{ popd; }`,
+    `{ cd ${other}; }; cd sub`,
+  ]) {
+    for (const post of [`git commit -F msg`, `git -C ../other commit -F msg`, body("msg"), `${body("-")} < msg`, `bash -c 'git commit -F msg'`]) {
+      assert.ok(text(`${before}; ${post}`)?.startsWith(UNKNOWN), `${before}; ${post}`);
+    }
+    // A path from the root, or a cd to one, is as sure as before.
+    assert.equal(text(`${before}; git commit -F ${here}/msg`), `from ${here}`, before);
+    assert.equal(text(`${before}; git -C ${other} commit -F msg`), `from ${other}`, before);
+    assert.equal(text(`${before}; cd ${other}; git commit -F msg`), `from ${other}`, before);
+  }
+  for (const before of [`(cd ${other} && make)`, `ROOT=$(cd ${other} && pwd)`, `({ cd ${other}; })`, `{ a; }`]) {
+    assert.equal(text(`${before}; git commit -F msg`), `from ${here}`, before);
+    assert.equal(text(`${before}; ${body("msg")}`), `from ${here}`, before);
+    assert.equal(text(`${before}; git commit -F ${other}/msg`), `from ${other}`, before);
+  }
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "msg"), "from home");
+  assert.equal(text(`{ cd ${other}; }; cd; git commit -F msg`), "from home");
+  assert.equal(text(`if a; then { cd sub; }; cd ${other}; { git commit -F msg; }; fi`), `from ${other}`);
+  // Nor is the file a command writes there known by its path.
+  for (const file of ["msg", `${here}/msg`]) {
+    assert.ok(text(`{ cd ${other}; }; echo known > msg; git commit -F ${file}`)?.startsWith(UNKNOWN), file);
+  }
+  // Inside, the cd holds.
+  for (const command of [`{ cd ${other}; git commit -F msg; }`, `(cd ../other && git commit -F msg)`]) {
+    assert.equal(text(command), `from ${other}`, command);
+  }
 });
 
 test("bashPosts reads what goes into or out of a compound command as text it doesn't know", () => {
@@ -481,6 +538,8 @@ test("bashPosts reads what goes into or out of a compound command as text it doe
     `{ gh pr comment 1 -F -; } <<EOF\nX\nEOF`,
     `f() { gh pr comment 1 -F -; }; echo X | f`,
     `{ echo one; echo two; } > made.md; gh pr comment 1 -F made.md`,
+    `{ echo one; echo two } > made.md; gh pr comment 1 -F made.md`,
+    `echo X | () { gh pr comment 1 -F -; }`,
   ]) {
     const post = bashPosts(command, repo, home).find((p) => p.kind === "comment");
     assert.ok(post?.text.startsWith(UNKNOWN), command);

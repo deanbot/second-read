@@ -284,18 +284,21 @@ test("parseShell marks a reserved word in a place where it reads none, and reads
     [`x=(*(e:'b':))`, "*(e:'b':)"],
     [`echo x=(e:'b':)`, "x=(e:'b':)"],
     [`[[ -n *(#qe:b:) ]]`, "*(#qe:b:)"],
-    // A substitution in \${…} or arithmetic, and parentheses that aren't arithmetic.
-    [`echo "\${x:-$(b)}"`, "${x:-$(b)}"],
-    ["echo ${x:-`b`}", "${x:-`b`}"],
-    [`echo \${x:-<(b)}`, "${x:-<(b)}"],
-    [`echo $(( $(b) + 1 ))`, "(( $(b) + 1 ))"],
+    // With #q, e takes any delimiter.
+    [`echo xa(#qe|'b'|)`, "xa(#qe|'b'|)"],
+    [`echo xa(#qe('b'))`, "xa(#qe('b'))"],
+    // Parentheses that aren't arithmetic, a quote in ((…)), and expansions whose end isn't known.
+    [`echo $(( 'a)' ))`, "(( 'a)' )"],
+    [`echo $((b`, "((b"],
+    [`echo \${x:-a; b`, "${x:-a; b"],
+    [`echo \${x:-{}; b}`, "${x:-{}; b}"],
+    [`echo "\${x#'"}'}" b`, `\${x#'"}'}" b`],
     [`echo $((b); c)`, "((b); c)"],
     [`((b); c)`, "((b); c)"],
     [`((b) )`, "((b) )"],
     [`((b) | (c))`, "((b) | (c))"],
-    [`((a && b))`, "((a && b))"],
     [`(("a"))`, `(("a"))`],
-    [`for ((i = $(b); ;)); do c; done`, "((i = $(b); ;))"],
+    [`(('a'))`, "(('a'))"],
     ["echo `coproc b`", "coproc b"],
     [`cat <<EOF\n$(coproc b)\nEOF`, "coproc b"],
     [`if [[ -n x ]] git commit -m M`, "]] git"],
@@ -338,9 +341,55 @@ test("parseShell marks a reserved word in a place where it reads none, and reads
     `case x in v(ersion)) b;; esac`,
     `declare -a x=(e2e/*.ts)`,
     `((i++)); if ((i > 3)); then b; fi`,
+    `(( a || b )) && c`,
+    `if (( a > 0 && b > 0 )); then c; fi`,
+    `((a, (b | c); d))`,
+    `ls *(#qN) *(#q.)`,
+    `echo "\${1:-{}}" \${1:-{}} "\${1:-{"a": 1}}" "\${1:-{} }" "\${x#'"'}" "\${x%'}'}" "\${1:?it's missing}" \${x//\\'/}`,
+    `echo "\${x#'('}" 'a"}' "\${x%x(a|')')}" 'b"}'`,
     `echo $((1 + (2 * 3))) "\${x:$((i + 1)):2}" "\${x:-y}"`,
   ]) {
     assert.equal(unread(source), undefined, source);
+  }
+  // The commands of a substitution in an expansion or in arithmetic are read, past quotes in it.
+  for (const source of [
+    `echo "\${x:-$(b)}"`,
+    "echo ${x:-`b`}",
+    `echo \${x:-<(b)}`,
+    `echo \${x:-=(b)}`,
+    `echo \${x:-'}'$(b)}`,
+    `echo \${x:-"}"$(b)}`,
+    `echo \${x:-\\}$(b)}`,
+    `echo \${x:-$'\\'}'$(b)}`,
+    `echo \${x:-\${y:-$(b)}}`,
+    `echo "\${x:-"}$(b)"}"`,
+    `echo "\${x:-'$(b)'}"`,
+    `echo "\${x#'"'}$(b)"`,
+    `echo "\${x#'$(b)'}"`,
+    `cat <<EOF\n\${x:-$(b)}\nEOF`,
+    `echo $(( $(b) + 1 ))`,
+    `echo "$(( ( $(b x) ) + 1 ))"`,
+    "echo $((`b` + 1))",
+    `echo $(( "$(b)" + 1 ))`,
+    `echo $(( \${x:-$(b)} ))`,
+    `(( $(b) > 1 ))`,
+    `for ((i = $(b); ;)); do c; done`,
+  ]) {
+    assert.ok(words(source).some((w) => w[0] === "b"), source);
+    assert.equal(unread(source), undefined, source);
+  }
+  assert.equal(words(`echo "\${x:-<(b)}"`).length, 1);
+  for (const [source, read] of [
+    [`ROOT="\${ROOT:-$(git rev-parse --show-toplevel)}"`, ["git", "rev-parse", "--show-toplevel"]],
+    [`echo $(( $(date +%s) - START ))`, ["date", "+%s"]],
+    [`echo "$(( $(wc -l < f) + 1 ))"`, ["wc", "-l"]],
+  ] as const) {
+    assert.deepEqual(words(source)[0], read, source);
+    assert.equal(unread(source), undefined, source);
+  }
+  // What follows one is read as before.
+  for (const source of [`(( a && b )); c`, `echo \${x:-'}'}; c`, `echo "\${x:-'}"; c`, `echo "\${1:-{}}"; c`, `echo \${1:-{}}; c`, `echo $(( (1) )); c`]) {
+    assert.deepEqual(words(source).at(-1), ["c"], source);
   }
   for (const source of [`time case x in a) b;; esac`, `time -p (b)`, `{ a; } then b; fi`]) {
     assert.deepEqual(words(source).at(-1), ["b"], source);
@@ -405,6 +454,9 @@ test("parseShell reads a compound command's input and output as unknown", () => 
     `echo X | if a; then c; fi`,
     `{ b; c; } <<EOF\nX\nEOF`,
     `{ b; c } <<< X`,
+    `echo X | () { c; }`,
+    `echo X | () { c }`,
+    `echo X | function { c; }`,
     `(c) <<< X`,
     `while a; do c; done < x`,
     `case x in a) c;; esac <<< X`,
@@ -419,7 +471,12 @@ test("parseShell reads a compound command's input and output as unknown", () => 
     assert.equal(stdin(source, "c"), "X\n", source);
   }
   for (const source of [`(c)`, `{ c; }`, `{ a; } <<< X; c`]) assert.equal(stdin(source, "c"), undefined, source);
-  // A file a compound command writes.
+  // A file a compound command writes, the } that closes it with no ; before it or not.
+  for (const source of [`{ echo a; echo b } > x`, `f() { echo a; echo b } > x`]) {
+    assert.deepEqual(parseShell(source).at(-1), { words: [], writes: [{ file: "x", append: false }] }, source);
+    assert.ok(parseShell(source).slice(0, -1).every((c) => c.writes === undefined), source);
+  }
+  assert.deepEqual(parseShell(`echo a } > x`), [{ words: ["echo", "a", "}"], writes: [{ file: "x", append: false }] }]);
   assert.deepEqual(parseShell(`{ a; b; } > x`).at(-1), { words: [], writes: [{ file: "x", append: false }] });
 });
 
