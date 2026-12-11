@@ -36,7 +36,8 @@ export function parseShell(source: string): SimpleCommand[] {
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
 export function output(command: SimpleCommand): string | undefined {
-  const [name, ...args] = command.words;
+  const [written, ...args] = command.words;
+  const name = written === undefined ? undefined : (equalsName(written) ?? written);
   if ((name === "cat" && args.every((a) => a === "-")) || name === "tee") {
     return command.stdin && "text" in command.stdin ? command.stdin.text : undefined;
   }
@@ -68,6 +69,12 @@ export function output(command: SimpleCommand): string | undefined {
 
 export function unknown(source: string): string {
   return UNKNOWN + source + UNKNOWN_END;
+}
+
+// zsh replaces a word that starts with an unquoted =, as in =git, with the full path of the command it names, so the
+// parser reads the word as text the shell fills in. As a command's name it's that command: the name without its =.
+export function equalsName(word: string): string | undefined {
+  return /^\u{E000}=([^()\u{E000}\u{E001}]+)\u{E001}$/u.exec(word)?.[1];
 }
 
 const META = new Set([" ", "\t", "\n", ";", "&", "|", "<", ">", "(", ")"]);
@@ -143,7 +150,8 @@ class Parser {
         } else {
           this.i++;
         }
-      } else if ((c === "<" || c === ">") && s[this.i + 1] === "(") {
+      } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
+        // zsh's =(…) is a process substitution too, one that gives a file in place of a pipe.
         current.words.push(this.processSubstitution());
       } else if (REDIRECT.test(s.slice(this.i, this.i + 8))) {
         this.redirect(current);
@@ -182,7 +190,7 @@ class Parser {
     const op = m[2]!;
     this.i += m[0].length;
     while (this.s[this.i] === " " || this.s[this.i] === "\t") this.i++;
-    const target = /^[<>]\(/.test(this.s.slice(this.i, this.i + 2))
+    const target = /^[<>=]\(/.test(this.s.slice(this.i, this.i + 2))
       ? { text: this.processSubstitution(), quoted: false, expands: false }
       : this.word();
     const input = fd === "" || fd === "0";
@@ -235,6 +243,8 @@ class Parser {
     let text = "";
     let quoted = false;
     let expands = false;
+    // Whether the word's first character, past empty quotes such as "", is an unquoted =.
+    let equals = false;
     while (this.i < s.length) {
       const c = s[this.i]!;
       if (META.has(c)) break;
@@ -264,10 +274,13 @@ class Parser {
         text += this.backtick();
       } else {
         if ("*?[{".includes(c)) expands = true;
+        if (c === "=" && text === "") equals = true;
         text += c;
         this.i++;
       }
     }
+    // See equalsName. A lone = is left as it is.
+    if (equals && text.length > 1) text = unknown(text);
     return { text, quoted, expands };
   }
 

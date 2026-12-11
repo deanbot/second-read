@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
-import { LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
+import { equalsName, LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
 
 export interface Post {
   where: string;
@@ -86,6 +86,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
       const expands = !!command.expands;
       posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, written, state));
+    } else if (name === "source" || name === ".") {
+      posts.push(...sourcePosts(words[0]!, args, stdin, !!command.expands, dir, home, written, state));
     } else if (name === "eval") {
       const script = args.join(" ");
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, written, state));
@@ -417,6 +419,35 @@ function shellPosts(
   return [unreadInput(shell, dir, state)];
 }
 
+// The posts of a script `source` or `.` runs in the shell itself, read as a shell's script file is: a file's path
+// written out is left as it is, one that names the shell's input reads that input, and an option or a word with a
+// part the shell fills in, such as =(…), is one whose script the parser can't find. The script can change folder or
+// set a variable git reads for the rest of the command.
+function sourcePosts(
+  called: string,
+  args: string[],
+  stdin: Stdin | undefined,
+  expands: boolean,
+  dir: string,
+  home: string,
+  written: Written,
+  state: { steered: boolean },
+): Post[] {
+  const file = args[0];
+  if (file === undefined) return [];
+  state.steered = true;
+  if (/^[-+]/.test(file) || file.includes(UNKNOWN) || (expands && EXPANDS.test(file))) {
+    return [unreadShell(called, file, dir)];
+  }
+  const named = inputPath(file, dir);
+  if (named === undefined) return [];
+  if (named === "other") return [unreadInput(called, dir, state)];
+  if (stdin !== undefined && "text" in stdin && !stdin.text.trimStart().startsWith(UNKNOWN)) {
+    return innerPosts(stdin.text, `${called}, reading its input`, dir, home, written, state);
+  }
+  return [unreadInput(called, dir, state)];
+}
+
 function unreadInput(shell: string, dir: string, state: { steered: boolean }): Post {
   state.steered = true;
   return { where: "this command", kind: "commit", text: unknown("the script it reads"), cwd: dir, unreadInput: shell };
@@ -583,6 +614,8 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+    const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
+    if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
     if (words[i] !== undefined && hiddenName(words[i]!)) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
@@ -646,7 +679,7 @@ const UNREAD_NAME = unknown("a command name the shell fills in");
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
 // GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
 function commandName(word: string): string {
-  return basename(word).replace(/\.exe$/i, "").toLowerCase();
+  return basename(equalsName(word) ?? word).replace(/\.exe$/i, "").toLowerCase();
 }
 
 // A word as written, with the shell's parts shown as their source.
