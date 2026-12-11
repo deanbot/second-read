@@ -736,6 +736,14 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `which command runs or what it posts.\nNothing was posted; write the command's name out, and try again.\n`
     );
   }
+  const word = posts.find((p) => p.unreadWord !== undefined)?.unreadWord;
+  if (word !== undefined) {
+    return (
+      `second-read: the word \`${word}\` is filled in by the shell only when it runs, from the files it finds, so it ` +
+      `can't tell what the command does or posts.\nNothing was posted; write out what the word stands for, and try ` +
+      `again.\n`
+    );
+  }
   const wrapped = posts.find((p) => p.unreadWrapper !== undefined)?.unreadWrapper;
   if (wrapped !== undefined) {
     const form = `\`${wrapped.wrapper} ${wrapped.option}\``;

@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { parseGh, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
-import { equalsName, LEADING_KEYWORDS, output, parseShell, type Stdin, UNKNOWN, UNKNOWN_END, unknown } from "./shell.ts";
+import {
+  equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END, unknown,
+} from "./shell.ts";
 
 export interface Post {
   where: string;
@@ -26,6 +28,8 @@ export interface Post {
   unreadWrapper?: { wrapper: string; option: string };
   // For a command whose name the shell fills in, that word as written.
   unreadName?: string;
+  // For a git or gh call with a word that the shell fills in from a glob or brace expansion, that word as written.
+  unreadWord?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
   unreadScript?: string;
   // For a shell that reads its script from input the parser doesn't know, the shell as written.
@@ -49,7 +53,7 @@ export function bashPosts(command: string, cwd: string, home: string): Post[] {
 type Written = Map<string, string>;
 
 // An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
-const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)=/;
+const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)\+?=/;
 
 // Builtins that export or set a variable for the rest of the script.
 const EXPORTS = new Set(["export", "declare", "typeset", "local", "readonly"]);
@@ -61,9 +65,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   const posts: Post[] = [];
   let dir = cwd;
   for (const command of parseShell(script)) {
-    const words = unwrap(command.words, () => (state.steered = true));
+    const out = { patterns: [] as Pattern[] };
+    const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
+    // Beside args, whether each is a glob or a brace expansion.
+    const argPatterns = out.patterns.slice(1);
     const { stdin } = command;
     // A variable git reads, such as GIT_DIR, or one that names a shell's startup file, set for one command or for the
     // rest.
@@ -101,17 +108,14 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
         unreadWrapper: { wrapper, option },
       });
     } else if (words[0] === UNREAD_NAME) {
-      posts.push({
-        where: "this command",
-        kind: "commit",
-        text: unknown("the command's name"),
-        cwd: dir,
-        unreadName: shown(words[1]!),
-      });
+      posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      posts.push(...ghPosts(args, stdin, dir, written));
+      const found = ghPosts(args, stdin, dir, written);
+      const word = ghPattern(args, argPatterns, found.length > 0);
+      posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
-      posts.push(...gitPosts(args, stdin, dir, written, state));
+      const word = gitPattern(args, argPatterns);
+      posts.push(...(word === undefined ? gitPosts(args, stdin, dir, written, state) : [unreadWord(word, dir)]));
     }
     const printed = output({ ...command, words });
     const files = (command.writes ?? []).map((w) => ({ ...w, by: "this command" }));
@@ -609,18 +613,31 @@ const WRAPPERS: Record<string, Options> = {
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
 // doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
 // called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
-// sudo -R, and sudo -i's login shell, which starts in the target's home.
-function unwrap(words: string[], moved: () => void = () => {}): string[] {
+// sudo -R, and sudo -i's login shell, which starts in the target's home. `patterns` says, beside words, which are a
+// glob or a brace expansion: the shell turns one into the names it matches, so a command word, or a word between a
+// wrapper and its command, that is one is read as a name the shell fills in.
+// `out.patterns` is set to those of the words returned, for a command read past its wrappers.
+function unwrap(
+  words: string[],
+  moved: () => void = () => {},
+  patterns: Pattern[] = [],
+  out: { patterns: Pattern[] } = { patterns: [] },
+): string[] {
   let i = 0;
   for (;;) {
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[i]!)) i++;
     const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
     if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
-    if (words[i] !== undefined && hiddenName(words[i]!)) return [UNREAD_NAME, words[i]!];
+    if (words[i] !== undefined && (hiddenName(words[i]!) || patterns[i])) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
+    // busybox and toybox run the command their first word names.
+    if (name !== undefined && MULTI_CALL.has(name) && patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
     const options = name === undefined || !Object.hasOwn(WRAPPERS, name) ? undefined : WRAPPERS[name];
-    if (options === undefined) return words.slice(i);
+    if (options === undefined) {
+      out.patterns = patterns.slice(i);
+      return words.slice(i);
+    }
     let replace: string | undefined;
     let split = false;
     let shell: string | undefined;
@@ -644,8 +661,12 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
     });
     if (typeof past === "string") return unreadCommand(name!, past);
     if (split) return unreadCommand(name!, "-S");
-    if (shell !== undefined) return ["sh", "-c", shell];
+    const start = i;
     i = past + (options.positionals ?? 0);
+    // A glob among the wrapper's options or arguments may become several words, or none, and move where the command
+    // starts.
+    for (let k = start + 1; k < Math.min(i, words.length); k++) if (patterns[k]) return [UNREAD_NAME, words[k]!];
+    if (shell !== undefined) return ["sh", "-c", shell];
     // bash's time keyword times a pipeline, which can start with a keyword of its own, as in time { …; } or time ! ….
     if (name === "time") while (i < words.length && LEADING_KEYWORDS.has(words[i]!)) i++;
     // flock's -c may also follow its lock file.
@@ -658,6 +679,7 @@ function unwrap(words: string[], moved: () => void = () => {}): string[] {
       const added = unknown("the arguments xargs adds");
       const rest = words.slice(i);
       words = replace === undefined ? [...rest, added] : rest.map((w) => w.split(replace!).join(added));
+      patterns = patterns.slice(i);
       i = 0;
     }
   }
@@ -675,6 +697,16 @@ const UNREAD_POSTER = unknown("a command second-read can't read");
 
 // The name given a command whose name the shell fills in, followed by that word.
 const UNREAD_NAME = unknown("a command name the shell fills in");
+
+// A call refused for a word that names what runs, which the shell fills in.
+function unreadName(word: string, dir: string): Post {
+  return { where: "this command", kind: "commit", text: unknown("the command's name"), cwd: dir, unreadName: shown(word) };
+}
+
+// A git or gh call refused for a word that the shell fills in from a glob or brace expansion.
+function unreadWord(word: string, dir: string): Post {
+  return { where: "this command", kind: "commit", text: unknown(word), cwd: dir, unreadWord: shown(word) };
+}
 
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
 // GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
@@ -965,6 +997,34 @@ function gitPosts(
     cwd: dir,
     ...(plain ? { message: true } : {}),
   }));
+}
+
+// A glob or brace expansion the shell turns into other words, or into none, in a git call: in its options or
+// subcommand, or anywhere in a commit or a tag, which can post what the words become. A brace expansion anywhere,
+// since its alternatives can be options, as in {--body,x}. A glob among another subcommand's operands, as in git add
+// src/*.ts, is left alone.
+function gitPattern(args: string[], patterns: Pattern[]): string | undefined {
+  let i = 0;
+  while (i < args.length && (args[i]!.startsWith("-") || patterns[i])) {
+    if (args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!)) i++;
+    i++;
+  }
+  const posts = args[i] === "commit" || args[i] === "tag";
+  return args.find((arg, k) => patterns[k] && (k <= i || arg.startsWith("-") || posts || patterns[k] === "brace"));
+}
+
+// The same for a gh call: in its options or its command words (pr comment, with -R before them), anywhere in a call
+// that posts, or a brace expansion anywhere.
+function ghPattern(args: string[], patterns: Pattern[], posts: boolean): string | undefined {
+  if (!patterns.some(Boolean)) return undefined;
+  let last = 0;
+  // gh api has one command word.
+  for (let i = 0, found = 0; i < args.length && found < 2; i++) {
+    if (args[i] === "-R" || args[i] === "--repo") i++;
+    else if (!args[i]!.startsWith("-")) found += args[i] === "api" && found === 0 ? 2 : 1;
+    last = i;
+  }
+  return args.find((arg, k) => patterns[k] && (k <= last || arg.startsWith("-") || posts || patterns[k] === "brace"));
 }
 
 // Each -m is a paragraph of the one message.

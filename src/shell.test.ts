@@ -85,6 +85,40 @@ test("parseShell marks what the shell fills in only when it runs", () => {
   assert.deepEqual(words(`echo $((1 + 2)) <(ls)`), [["ls"], ["echo", marked("$((1 + 2))"), marked("<(ls)")]]);
 });
 
+test("parseShell marks each word that is an unquoted glob or brace expansion, and leaves quoted ones as written", () => {
+  const patterns = (source: string) => parseShell(source).map((c) => c.patterns);
+  assert.deepEqual(patterns(`/bin/gi? a* b`), [["glob", "glob", false]]);
+  assert.deepEqual(patterns(`x <(y) a*`), [undefined, [false, false, "glob"]]);
+  for (const word of [`gi*`, `gi?`, `gi[t]`, `"$HOME"/bin/gi?`, `/b?n/git`, `gi[t"]"`]) {
+    assert.deepEqual(patterns(`${word} commit`), [["glob", false]], word);
+  }
+  // A brace expansion is one whatever else the word has.
+  for (const word of [`{git,x}`, `{a..b}`, `{{x},git}`, `{'}',git}`, `{x},y}`, `{a*,b}`, `*{a,b}`]) {
+    assert.deepEqual(patterns(`${word} commit`), [["brace", false]], word);
+  }
+  // Quoted, escaped or filled-in parts are taken as written, and a [ or { that opens nothing isn't a pattern.
+  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `[[`, `\${x}`]) {
+    assert.deepEqual(patterns(`${word} commit`), [undefined], word);
+  }
+  // A lone { opens a group, which is dropped with the flag beside it.
+  assert.deepEqual(parseShell(`{ a* x; }`)[0], { words: ["a*", "x"], expands: true, patterns: ["glob", false] });
+  assert.deepEqual(parseShell(`if [ -f x ]; then y; fi`).map((c) => c.patterns), [undefined, undefined]);
+});
+
+test("parseShell reads an array assignment as one word, and keeps the commands of a substitution in it", () => {
+  assert.deepEqual(parseShell(`files=(src/*.ts "a b")`), [{ words: ["files=(src/*.ts a b)"] }]);
+  assert.deepEqual(words(`x+=(a*) y`), [["x+=(a*)", "y"]]);
+  assert.deepEqual(words(`x=($(gh pr view 1) b); z`), [["gh", "pr", "view", "1"], [`x=(${UNKNOWN}$(gh pr view 1)${UNKNOWN_END} b)`], ["z"]]);
+  // zsh's glob qualifiers nest inside, and the array ends at its own ), inside a subshell too.
+  assert.deepEqual(words(`(x=(*(.)); y)`), [["x=(* ( . ))"], ["y"]]);
+  // Quoted, or with a space before the (, it isn't an array.
+  assert.deepEqual(words(`"x"=(a)`), [["x=", "a"]]);
+  // A process substitution's commands are kept too.
+  for (const sub of [`<(gh pr view 1)`, `>(gh pr view 1)`, `=(gh pr view 1)`]) {
+    assert.deepEqual(words(`x=(a ${sub})`), [["gh", "pr", "view", "1"], [`x=(a ${UNKNOWN}${sub}${UNKNOWN_END})`]], sub);
+  }
+});
+
 test("parseShell keeps going past text it can't finish, so nothing is skipped", () => {
   assert.deepEqual(words(`gh pr comment 5 --body "never closed`), [["gh", "pr", "comment", "5", "--body", "never closed"]]);
   assert.deepEqual(parseShell(`git commit -F - <<EOF\nno end`)[0]?.stdin, { text: "no end\n" });

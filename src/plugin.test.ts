@@ -150,6 +150,46 @@ test("the hook finds the git commit behind more wrappers, and names a command th
   ]) {
     assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
   }
+  for (const [command, word] of [
+    [`/bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`{git,commit} -m "${CLEAN}"`, "{git,commit}"],
+    [`/bin/gi[t] commit -m "${CLEAN}"`, "/bin/gi[t]"],
+    [`gi* commit -m "${CLEAN}"`, "gi*"],
+    [`{{x},git} commit -m "${CLEAN}"`, "{{x},git}"],
+    [`{'}',git} commit -m "${CLEAN}"`, "{},git}"],
+    [`sudo -u {{x},a} git commit -m "${CLEAN}"`, "{{x},a}"],
+    [`sudo -u {'}',a} git commit -m "${CLEAN}"`, "{},a}"],
+    [`sudo /bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`env /bin/gi? commit -m "${CLEAN}"`, "/bin/gi?"],
+    [`sudo -u a* git commit -m "${CLEAN}"`, "a*"],
+    [`timeout 3* git commit -m "${CLEAN}"`, "3*"],
+    [`env * commit -m "${CLEAN}"`, "*"],
+    [`busybox s? -c 'git commit -m "${CLEAN}"'`, "s?"],
+  ] as const) {
+    const reason = hook(bash(command)).reason;
+    assert.ok(reason.includes(`the command name \`${word}\` is filled in by the shell only when it runs`), command);
+    assert.match(reason, /Nothing was posted; write the command's name out, and try again\./, command);
+  }
+  assert.equal(hook(bash(`'/bin/gi?' commit -m "${CLEAN}"`)).denied, false);
+  // A word of git's or gh's own is named as a word.
+  for (const [command, word] of [
+    [`git c?mmit -m "${CLEAN}"`, "c?mmit"],
+    [`git commit -[m] "${CLEAN}"`, "-[m]"],
+    [`gh {pr,} comment 1 -b "${CLEAN}"`, "{pr,}"],
+    [`gh pr comment 1 --bod[y] "${CLEAN}"`, "--bod[y]"],
+    [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
+    [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
+    [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
+  ] as const) {
+    const reason = hook(bash(command)).reason;
+    assert.ok(reason.includes(`the word \`${word}\` is filled in by the shell only when it runs`), command);
+    assert.match(reason, /Nothing was posted; write out what the word stands for, and try again\./, command);
+  }
+  assert.equal(hook(bash(`gi\\? commit -m "${CLEAN}"`)).denied, false);
+  assert.equal(hook(bash(`git add src/*.ts`)).denied, false);
+  assert.match(hook(bash(`files=(src/*.ts); git commit -m "${LEAKY}"`)).reason, /1 finding in this commit message/);
+  assert.match(hook(bash(`x=(<(git commit -m "${LEAKY}"))`)).reason, /1 finding in this commit message/);
+  assert.match(hook(bash(`[ -n x ] && git commit -m "${LEAKY}"`)).reason, /1 finding in this commit message/);
   const named = hook(bash(`$G commit -m "${CLEAN}"`)).reason;
   assert.match(named, /the command name `\$G` is filled in by the shell only when it runs/);
   assert.match(named, /Nothing was posted; write the command's name out, and try again\./);
@@ -238,6 +278,7 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `git remote add origin https://example.com/example.git && git commit -m "${LEAKY}"`,
     `git config remote.origin.url git@example.com:example/example.git && git commit -m "${LEAKY}"`,
     `GIT_DIR=../other/.git git commit -m "${LEAKY}"`,
+    `GIT_DIR+=../other/.git git commit -m "${LEAKY}"`,
     `export GIT_DIR=../other/.git; git commit -m "${LEAKY}"`,
     `git --git-dir=../other/.git commit -m "${LEAKY}"`,
     `git -c remote.origin.url=https://example.com/x.git commit -m "${LEAKY}"`,
@@ -371,8 +412,11 @@ test("the hook checks each release asset's file name and label", () => {
   assert.match(hook(bash(`gh release create v1 "dist/${TERM}.tgz#Build"`)).reason, /file name of an asset of this release/);
   assert.equal(hook(bash(`gh release upload v1 dist/${TERM}/app.tgz "dist/app.tgz#App for Linux"`)).denied, false);
   // A glob is expanded only when the command runs, past files it may make first.
-  const glob = hook(bash(`npm pack --pack-destination dist && gh release upload v1 dist/*.tgz`)).reason;
+  const glob = hook(bash(`npm pack --pack-destination dist && gh release upload v1 'dist/*.tgz'`)).reason;
   assert.match(glob, /can't check what this command posts[^]*file name of an asset of this release: dist\/\*\.tgz/);
+  // The shell's own glob is a word it fills in.
+  const shell = hook(bash(`npm pack --pack-destination dist && gh release upload v1 dist/*.tgz`)).reason;
+  assert.match(shell, /the word `dist\/\*\.tgz` is filled in by the shell only when it runs/);
   assert.equal(hook(bash(`gh release upload v1 "dist/*.tgz#All builds"`)).denied, false);
 });
 

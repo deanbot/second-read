@@ -87,8 +87,9 @@ test("bashPosts reads a merge commit's author email", () => {
 });
 
 test("bashPosts marks an asset gh or the shell expands as a glob, and one the shell fills in, as unknown", () => {
+  // The shell's glob, in a call that posts, is a word the shell fills in.
+  assert.equal(bashPosts(`gh release create v1 dist/*.tgz`, repo, home)[0]?.unreadWord, "dist/*.tgz");
   for (const command of [
-    `gh release create v1 dist/*.tgz`,
     `gh release upload v1 'dist/*.tgz'`,
     `gh release upload v1 "$DIR"/app.tgz`,
     `gh release upload v1 "dist/app.tgz#$LABEL"`,
@@ -249,6 +250,95 @@ test("bashPosts reads a command whose name the shell fills in as one it can't re
   }
   // A name whose last part is written out is that command.
   assert.deepEqual(texts(`"$HOME"/bin/tool --flag`), []);
+});
+
+test("bashPosts reads a command word that is a glob or brace expansion as a name the shell fills in", () => {
+  for (const [command, word] of [
+    [`/bin/gi? commit -m M`, "/bin/gi?"],
+    [`gi* commit -m M`, "gi*"],
+    [`/bin/gi[t] commit -m M`, "/bin/gi[t]"],
+    [`/b?n/git commit -m M`, "/b?n/git"],
+    [`{git,commit} -m M`, "{git,commit}"],
+    [`"$HOME"/bin/gi? commit -m M`, "$HOME/bin/gi?"],
+    [`gi? status`, "gi?"],
+    [`{ /bin/gi? commit -m M; }`, "/bin/gi?"],
+    [`if /bin/gi? commit -m M; then :; fi`, "/bin/gi?"],
+    // Behind a wrapper, and as a wrapper's own name.
+    [`sudo /bin/gi? commit -m M`, "/bin/gi?"],
+    [`env /bin/gi? commit -m M`, "/bin/gi?"],
+    [`sudo -u someone env A=1 /bin/gi? commit -m M`, "/bin/gi?"],
+    [`xargs /bin/gi? commit -m M`, "/bin/gi?"],
+    [`/usr/bin/su?o git commit -m M`, "/usr/bin/su?o"],
+    // Among a wrapper's options or arguments, where it may become several words, or none, ahead of the command.
+    [`sudo -u a* git commit -m M`, "a*"],
+    [`timeout 3* git commit -m M`, "3*"],
+    [`env * commit -m M`, "*"],
+    [`busybox s? -c 'git commit -m M'`, "s?"],
+    // In a script a shell runs.
+    [`bash -c '/bin/gi? commit -m M'`, "/bin/gi?"],
+    // A brace expansion with a nested pair or a quoted } before its comma.
+    [`{{x},git} commit -m M`, "{{x},git}"],
+    [`{'}',git} commit -m M`, "{},git}"],
+    [`/bin/{{x},git} commit -m M`, "/bin/{{x},git}"],
+    [`sudo -u {{x},a} git commit -m M`, "{{x},a}"],
+    [`sudo -u {'}',a} git commit -m M`, "{},a}"],
+    // In git's or gh's options or subcommand words, or anywhere in a call that posts.
+    [`git {commit,} -m M`, "{commit,}"],
+    [`git c?mmit -m M`, "c?mmit"],
+    [`git commit -[m] M`, "-[m]"],
+    [`git -C src* commit -m M`, "src*"],
+    [`git commit -m M src/*.ts`, "src/*.ts"],
+    [`git tag *`, "*"],
+    [`sudo git c?mmit -m M`, "c?mmit"],
+    [`gh {pr,} comment 1 -b B`, "{pr,}"],
+    [`gh pr comment 1 --bod[y] B`, "--bod[y]"],
+    [`gh -R a/b* pr comment 1 -b B`, "a/b*"],
+    [`gh pr comment 1 -b B x*`, "x*"],
+    [`gh api repos/x/y/issues/1/comments -f body=x*`, "body=x*"],
+    // A brace expansion anywhere in a git or gh call, since its alternatives can be options.
+    [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
+    [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
+    [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
+    [`git add src/{a,b}.ts`, "src/{a,b}.ts"],
+  ] as const) {
+    const posts = bashPosts(command, repo, home);
+    assert.equal(posts.length, 1, command);
+    assert.ok(posts[0]!.text.includes(UNKNOWN), command);
+    // A word of git's or gh's own is named as a word, not as the command's name.
+    const named = /^(sudo )?g(it|h) /.test(command) ? posts[0]!.unreadWord : posts[0]!.unreadName;
+    assert.equal(named, word, command);
+  }
+  // Quoted or escaped, the word is the name as written, and a glob among the arguments doesn't change it.
+  for (const command of [`'gi?' commit -m M`, `gi\\? commit -m M`, `gi'?' commit -m M`, `"/bin/gi?" commit -m M`]) {
+    assert.deepEqual(texts(command), [], command);
+  }
+  assert.deepEqual(texts(`git commit -m 'a*'`), [["this commit message", "a*"]]);
+  // A glob among the operands of a git or gh call that doesn't post is left alone.
+  for (const command of [`sudo git add src/*.ts`, `git log -- src/*`, `gh pr list --label bug*`, `gh api repos/x/*/issues`]) {
+    assert.deepEqual(texts(command), [], command);
+  }
+  // An array assignment's words aren't a command, and a command substitution in one is still read.
+  assert.deepEqual(texts(`files=(src/*.ts); git commit -m M`), [["this commit message", "M"]]);
+  assert.deepEqual(texts(`arr+=(a*) && git commit -m M`), [["this commit message", "M"]]);
+  // An append, with a part the shell fills in, is an assignment too, before a command or alone.
+  assert.deepEqual(texts(`for f in *; do files+=("$f"); done; git commit -m M`), [["this commit message", "M"]]);
+  for (const command of [`files+=("$f")`, `files+=($(ls))`, `A+=x`]) assert.deepEqual(texts(command), [], command);
+  for (const command of [`x+=1 git commit -m M`, `x+=(a) git commit -m M`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  for (const command of [
+    `x=($(git commit -m M))`,
+    `x=(<(git commit -m M))`,
+    `x=(>(git commit -m M))`,
+    `x=(=(git commit -m M))`,
+    `x=(a <(git commit -m M))`,
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  // [, [[ and a lone { are commands and a group, not patterns.
+  for (const command of [`[ -f x ] && git commit -m M`, `[[ -n x ]] && git commit -m M`, `{ git commit -m M; }`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
 });
 
 test("bashPosts reads a script with a part the outer shell fills in as one it can't read, and reads others as scripts", () => {
