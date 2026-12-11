@@ -1495,3 +1495,136 @@ test("a SECOND_READ_GUARD_CONFIG_DIR set but blank refuses, and doesn't fall bac
   // A gh command that posts nothing doesn't read the config, so it still runs.
   assert.equal(gh(["pr", "view", "5"], "", { ...session, SECOND_READ_GUARD_CONFIG_DIR: "" }).status, 3);
 });
+
+// A config whose term, email and path are fine to post to one organization's repositories. The email is the user's own.
+const scopedConfig = join(scratch, "scoped-config");
+const OWN = "first.last@example.net";
+mkdirSync(scopedConfig);
+writeFileSync(
+  join(scopedConfig, "config.toml"),
+  `terms = ["${TERM}"]
+
+[[term_exceptions]]
+term = "${TERM}"
+remotes = ["*/example-org/*"]
+
+[[scoped_allow]]
+remotes = ["*/example-org/*"]
+emails = ["${OWN}"]
+paths = ["~/.example-tool"]
+`,
+);
+const scopedEnv = {
+  SECOND_READ_CONFIG_DIR: scopedConfig,
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "user.email",
+  GIT_CONFIG_VALUE_0: OWN,
+};
+const MATCHING = "git@github.com:example-org/example.git";
+const OTHER = "https://github.com/another-org/example.git";
+const SCOPED_TEXTS: [string, RegExp][] = [
+  ["Works with Example Private Project.", /private term/],
+  [`Add a setting by ${OWN}`, /your email/],
+  ["Reads ~/.example-tool/config.", /home path/],
+];
+
+test("a scoped term, email and path pass in a push to a matching remote, and are refused in a push to any other", () => {
+  for (const [text, category] of SCOPED_TEXTS) {
+    const dir = repo();
+    // Message and added line both.
+    assert.equal(commit(dir, text, { "a.txt": `${text}\n` }).status, 0);
+    const refs = `refs/heads/main ${head(dir)} refs/heads/main ${"0".repeat(40)}\n`;
+    const push = (...args: string[]) =>
+      secondRead(dir, ["hook", join(dir, ".git", "hooks", "pre-push"), ...args], refs, scopedEnv);
+    for (const url of [MATCHING, "https://someone@github.com/Example-Org/example"]) {
+      const passed = push("origin", url);
+      assert.equal(passed.status, 0, url + passed.stderr);
+    }
+    for (const args of [["origin", OTHER], ["origin", "https://github.com/another-org/example-org"], ["origin"]]) {
+      const refused = push(...args);
+      assert.equal(refused.status, 1, args.join(" "));
+      assert.match(refused.stderr, category);
+      assert.match(refused.stderr, /2 findings/);
+    }
+  }
+});
+
+test("at commit time, and for check, a scoped entry needs every remote to match", () => {
+  for (const [text, category] of SCOPED_TEXTS) {
+    const dir = repo();
+    const file = join(dir, "message");
+    writeFileSync(file, text);
+    const runs = () => [
+      secondRead(dir, ["hook", join(dir, ".git", "hooks", "commit-msg"), file], "", scopedEnv),
+      secondRead(dir, ["check"], text, scopedEnv),
+    ];
+    const expect = (status: number, why: string) => {
+      for (const result of runs()) {
+        assert.equal(result.status, status, `${why}: ${text}`);
+        if (status === 1) assert.match(result.stdout + result.stderr, category);
+      }
+    };
+    expect(1, "no remotes");
+    git(dir, "remote", "add", "origin", MATCHING);
+    expect(0, "the one remote matches");
+    git(dir, "remote", "set-url", "--add", "--push", "origin", MATCHING);
+    git(dir, "remote", "set-url", "--add", "--push", "origin", OTHER);
+    expect(1, "one push URL doesn't match");
+    git(dir, "remote", "set-url", "--delete", "--push", "origin", OTHER);
+    git(dir, "remote", "add", "fork", OTHER);
+    expect(1, "one remote doesn't match");
+    git(dir, "remote", "set-url", "fork", "/srv/example-org/example");
+    expect(1, "a folder doesn't match");
+  }
+});
+
+test("the gh shim applies a scoped entry to the repository a post goes to, when it can tell", () => {
+  const bin = fresh("scoped-bin");
+  const real = fresh("scoped-real");
+  assert.equal(secondRead(bin, ["shim", "install", bin]).status, 0);
+  writeFileSync(join(real, "gh"), "#!/bin/sh\ncat >/dev/null\necho posted\n", { mode: 0o755 });
+  const gh = (dir: string, args: string[], env: NodeJS.ProcessEnv = {}) =>
+    run(join(bin, "gh"), args, dir, "", {
+      ...scopedEnv,
+      PATH: [bin, real, dirname(process.execPath), process.env.PATH].join(delimiter),
+      ...env,
+    });
+  const matching = repo();
+  git(matching, "remote", "add", "origin", MATCHING);
+  const other = repo();
+  git(other, "remote", "add", "origin", OTHER);
+  const body = ["-b", `Works with ${TERM}.`];
+  const create = ["issue", "create", "-t", "T", ...body];
+  const cases: [string, string[], NodeJS.ProcessEnv, number][] = [
+    [matching, create, {}, 0],
+    [other, create, {}, 1],
+    [other, [...create, "-R", "example-org/example"], {}, 0],
+    [matching, [...create, "-R", "another-org/example"], {}, 1],
+    [other, ["issue", "comment", "https://github.com/example-org/example/issues/4", ...body], {}, 0],
+    [matching, ["issue", "comment", "https://github.com/another-org/example/issues/4", ...body], {}, 1],
+    [matching, create, { GH_REPO: "another-org/example" }, 1],
+    [other, create, { GH_REPO: "example-org/example" }, 0],
+    [matching, ["repo", "edit", "-d", TERM], {}, 1],
+  ];
+  for (const [dir, args, env, status] of cases) {
+    const result = gh(dir, args, env);
+    assert.equal(result.status, status, `${args.join(" ")}: ${result.stderr}`);
+    if (status === 1) assert.match(result.stderr, /private term/);
+    else assert.match(result.stdout, /posted/);
+  }
+  git(matching, "config", "remote.origin.gh-resolved", "another-org/example");
+  assert.equal(gh(matching, create).status, 1);
+});
+
+test("a guard with its own config masks an exempted term in a report of something else", () => {
+  const dir = repo();
+  git(dir, "remote", "add", "origin", MATCHING);
+  const file = join(dir, "message");
+  writeFileSync(file, `Moves ${TERM} to ~/notes-${TERM}/a.`);
+  const env = { ...scopedEnv, SECOND_READ_CONFIG_DIR: config, SECOND_READ_GUARD_CONFIG_DIR: scopedConfig };
+  const result = secondRead(dir, ["hook", join(dir, ".git", "hooks", "commit-msg"), file], "", env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /1 finding/);
+  assert.match(result.stderr, /home path\s+"~\/notes-\[private term\]\/a"/);
+  assert.doesNotMatch(result.stderr, new RegExp(TERM));
+});

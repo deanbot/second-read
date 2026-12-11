@@ -117,6 +117,7 @@ test("a missing user file is an empty config", () => {
     allowedPaths: [],
     allowedNames: [],
     checkLocalCommits: false,
+    scopes: [],
   });
 });
 
@@ -133,6 +134,7 @@ test("the user file holds terms and allowlists", () => {
     allowedPaths: ["~/src"],
     allowedNames: ["juniper"],
     checkLocalCommits: false,
+    scopes: [],
   });
 });
 
@@ -156,6 +158,12 @@ test("allowed names belong in the user's own file, never a repository's", () => 
 
 test("the init template parses, and has no terms", () => {
   assert.deepEqual(loadUserConfig(write("template/config.toml", USER_FILE_TEMPLATE)).terms, []);
+});
+
+test("the template's commented blocks parse once uncommented, as its last keys", () => {
+  const [head, blocks] = USER_FILE_TEMPLATE.split("# [[term_exceptions]]");
+  const text = head!.replace("terms = [", 'terms = [\n"example-private-project"') + ("# [[term_exceptions]]" + blocks).replace(/^# ?/gm, "");
+  assert.equal(loadUserConfig(write("template-blocks/config.toml", text)).scopes.length, 2);
 });
 
 test("a user file with an unknown key, a wrong type or bad syntax is an error", () => {
@@ -207,6 +215,7 @@ test("rules join both allowlists and take terms and allowed names from the user 
     allowedPaths: ["c"],
     allowedNames: ["g"],
     checkLocalCommits: false,
+    scopes: [],
   };
   const repo = { allowedWords: ["d"], allowedEmails: ["e"], allowedPaths: ["f"] };
   assert.deepEqual(mergeRules(user, repo), {
@@ -279,4 +288,110 @@ test("the user's own file can allow anything, since it never leaves the machine"
   const path = write("user-blanket/config.toml", 'allowed_paths = ["~", "/tmp", "~/.."]\nallowed_emails = ["*@*"]\n');
   assert.deepEqual(loadUserConfig(path).allowedEmails, ["*@*"]);
   assert.deepEqual(loadUserConfig(path).allowedPaths, ["~", "/tmp", "~/.."]);
+});
+
+const SCOPED = `terms = ["Example Private Project", "example"]
+allowed_emails = ["a@example.net"]
+
+[[term_exceptions]]
+term = "example-private-project"
+remotes = ["*/Example-Org/example-private-project"]
+
+[[scoped_allow]]
+remotes = ["github.com/example-org/*", "example.com/example-org/**"]
+emails = ["first.last@example.net"]
+paths = ["~/.config/example-tool"]
+`;
+
+test("a scope applies only when every repository the text may reach matches its remotes", () => {
+  const user = loadUserConfig(write("scoped/config.toml", SCOPED));
+  const rules = (...to: (string | undefined)[]) => mergeRules(user, undefined, to);
+  const both = rules("github.com/example-org/example-private-project");
+  // Any spelling that matches what the listed term does names it, and the other terms stay.
+  assert.deepEqual(both.terms, ["example"]);
+  assert.deepEqual(both.userAllowedEmails, ["a@example.net", "first.last@example.net"]);
+  assert.deepEqual(both.allowedEmails, ["a@example.net", "first.last@example.net"]);
+  assert.deepEqual(both.allowedPaths, ["~/.config/example-tool"]);
+  // One block's remotes match here, and not the other's.
+  const allow = rules("github.com/example-org/another");
+  assert.deepEqual(allow.terms, user.terms);
+  assert.deepEqual(allow.allowedPaths, ["~/.config/example-tool"]);
+  assert.deepEqual(rules("example.com/example-org/a/b").allowedPaths, ["~/.config/example-tool"]);
+  const none = mergeRules(user, undefined);
+  for (const to of [
+    [],
+    [undefined],
+    ["github.com/another-org/example-private-project"],
+    ["github.com/example-org/a/b"],
+    ["github.com/x/example-org/a"],
+    ["github.com/example-org/example-private-project", undefined],
+    ["github.com/example-org/example-private-project", "github.com/another-org/example-private-project"],
+  ]) {
+    assert.deepEqual(rules(...to), none, JSON.stringify(to));
+  }
+});
+
+test("a block for named repositories that can't be read is an error, which names the block and nothing in it", () => {
+  const term = (lines: string) => `[[term_exceptions]]\n${lines}\n`;
+  const allow = (lines: string) => `[[scoped_allow]]\n${lines}\n`;
+  const remotes = 'remotes = ["*/example-org/*"]';
+  const cases: [string, RegExp][] = [
+    [term(`term = "another-secret"\n${remotes}`), /\[\[term_exceptions\]\] block 1: "term" has to be one of your own/],
+    // Part of a term isn't the term.
+    [term(`term = "secret"\n${remotes}`), /"term" has to be one of your own/],
+    [term(`term = "-"\n${remotes}`), /"term" has to be one of your own/],
+    [term(`term = ["top-secret"]\n${remotes}`), /"term" has to be one of your own/],
+    [term(remotes), /"term" has to be one of your own/],
+    [term('term = "top-secret"'), /block 1 has no "remotes"/],
+    [term('term = "top-secret"\nremotes = []'), /block 1 has no "remotes"/],
+    [term('term = "top-secret"\nremotes = "*/top-secret/*"'), /"remotes" must be an array of strings/],
+    [term(`term = "top-secret"\n${remotes}\nallowed_words = ["top-secret"]`), /block 1 has a key other than "term", "remotes"; the file's own keys go above/],
+    [term(`term = "top-secret"\n${remotes}`) + term(""), /\[\[term_exceptions\]\] block 2 has no "remotes"/],
+    [allow(remotes), /\[\[scoped_allow\]\] block 1 has no "emails" or "paths"/],
+    [allow(`${remotes}\nemails = "x@top-secret.example"`), /"emails" must be an array of strings/],
+    ['term_exceptions = ["top-secret"]', /write "term_exceptions" as \[\[term_exceptions\]\] blocks/],
+    ["scoped_allow = true", /write "scoped_allow" as/],
+    ["[[allowed_words]]", /"allowed_words" must be an array of strings/],
+    ["[[top]]", /unknown key "top"/],
+  ];
+  for (const path of ["~", "~/.tool/..", "/tmp", "/var"]) {
+    cases.push([allow(`${remotes}\npaths = ["~/.config/a", "${path}"]`), /block 1: one of its paths takes in the whole home folder/]);
+  }
+  for (const [text, message] of cases) {
+    assert.throws(
+      () => loadUserConfig(write("scoped-bad/config.toml", `terms = ["top-secret"]\n${text}`)),
+      (e: unknown) => e instanceof ConfigError && message.test(e.message) && !/top-secret|another-secret/.test(e.message),
+      text,
+    );
+  }
+  // A list can't be written as blocks.
+  assert.throws(() => loadUserConfig(write("scoped-bad/config.toml", "[[terms]]\n")), /"terms" must be an array/);
+});
+
+test("a remote glob is host/owner/repo, with some of the owner or repository written out", () => {
+  const load = (glob: string) =>
+    loadUserConfig(write("scoped-glob/config.toml", `[[scoped_allow]]\nremotes = ["*/ok/ok", ${JSON.stringify(glob)}]\nemails = ["a@example.net"]\n`));
+  for (const glob of ["*/*/*", "github.com/**", "github.com/*/*", "*/**", "*/**/*", "github.com/", "*/*-*/*", "*/?*/.*"]) {
+    assert.throws(() => load(glob), /block 1: remote 2 names no owner or repository, only wildcards/, glob);
+  }
+  for (const glob of [
+    "", "*", "**", "*/*", "example-org/example", "/example-org/example", "**/example-org/*", "**/github.com/**",
+    "https://github.com/example-org/*", "git@github.com:example-org/*", "*/example-org/example.git", "*/example-org/*.git",
+    "*//example", "*/example-org/a b", "git@github.com:example-org/a/*", "git@github.com/example-org/*", "github.com/example-org**",
+  ]) {
+    assert.throws(() => load(glob), (e: unknown) => /block 1: remote 2 isn't written as host\/owner\/repo/.test((e as Error).message) && !(e as Error).message.includes(`"${glob}"`), glob);
+  }
+  for (const glob of ["*/example-org/*", "*/*/example", "github.com/example-org/", "*/**/example", "example.com:8443/example-org/ex?mple"]) load(glob);
+});
+
+test("either block in a repository's file is an error, and so is any other", () => {
+  for (const key of ["term_exceptions", "scoped_allow"]) {
+    for (const text of [`[[${key}]]\nremotes = ["*/example-org/*"]\n`, `${key} = []\n`]) {
+      const path = write("repo-scoped/.second-read.toml", text);
+      assert.throws(() => loadRepoConfig(path, []), new RegExp(`${key} belongs in your own config file, never in a repository`), text);
+    }
+  }
+  for (const text of ["[[allowed_words]]\n", "[[exempt_files]]\n", "[[other]]\n"]) {
+    assert.throws(() => loadRepoConfig(write("repo-scoped/.second-read.toml", text), []), ConfigError, text);
+  }
 });

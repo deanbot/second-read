@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { isBlanketEmail, isBlanketPath, type Rules } from "./checks.ts";
 import { escapeRegExp, fold, termPattern } from "./normalize.ts";
-import { parseToml, type TomlValue } from "./toml.ts";
+import { parseToml, type TomlDocument } from "./toml.ts";
 
 export const USER_FILE = "config.toml";
 export const REPO_FILE = ".second-read.toml";
@@ -17,9 +17,20 @@ export interface UserConfig {
   allowedNames: string[];
   // Check commit and tag messages when they're made even in a repository whose remotes never leave the machine.
   checkLocalCommits: boolean;
+  scopes: Scope[];
 }
 
-export type Allowlists = Omit<UserConfig, "terms" | "allowedNames" | "checkLocalCommits">;
+// A [[term_exceptions]] or [[scoped_allow]] block: what's fine to post to the repositories its remotes name.
+export interface Scope {
+  // Globs over "host/owner/repo" names.
+  remotes: string[];
+  // As the user's terms list has them.
+  terms: string[];
+  emails: string[];
+  paths: string[];
+}
+
+export type Allowlists = Omit<UserConfig, "terms" | "allowedNames" | "checkLocalCommits" | "scopes">;
 
 export interface RepoConfig extends Allowlists {
   // Globs of the files whose added lines pre-push checks for private terms only.
@@ -126,19 +137,92 @@ export function guardConfigDir(env: NodeJS.ProcessEnv, home: string): string | u
 // A missing user file means no private terms yet, not a failure: the other checks still run.
 export function loadUserConfig(path: string): UserConfig {
   if (!existsSync(path)) {
-    return { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], checkLocalCommits: false };
+    return {
+      terms: [],
+      allowedWords: [],
+      allowedEmails: [],
+      allowedPaths: [],
+      allowedNames: [],
+      checkLocalCommits: false,
+      scopes: [],
+    };
   }
   const values = parseFile(path);
   const checkLocal = values.check_local_commits;
   if (checkLocal !== undefined && typeof checkLocal !== "boolean") {
     throw new ConfigError(`${path}: "check_local_commits" must be true or false`);
   }
+  const lists = allowLists(values, path, ["terms", "allowed_names", "check_local_commits", ...SCOPE_KEYS]);
+  const terms = stringList(values, "terms", path);
   return {
-    terms: stringList(values, "terms", path),
-    ...allowLists(values, path, ["terms", "allowed_names", "check_local_commits"]),
+    terms,
+    ...lists,
     allowedNames: stringList(values, "allowed_names", path),
     checkLocalCommits: checkLocal === true,
+    scopes: [...termExceptions(values, path, terms), ...scopedAllow(values, path)],
   };
+}
+
+const SCOPE_KEYS = ["term_exceptions", "scoped_allow"];
+
+// An exception takes the whole term off, however it's written, so `term` may be any spelling that matches what the
+// listed one does.
+function termExceptions(values: TomlDocument, path: string, terms: string[]): Scope[] {
+  return scopeBlocks(values, "term_exceptions", ["term"], path).map(({ at, block, remotes }) => {
+    const pattern = typeof block.term === "string" ? termPattern(block.term)?.source : undefined;
+    const listed = pattern === undefined ? [] : terms.filter((term) => termPattern(term)?.source === pattern);
+    if (listed.length === 0) throw new ConfigError(`${at}: "term" has to be one of your own terms, as the list has it`);
+    return { remotes, terms: listed, emails: [], paths: [] };
+  });
+}
+
+function scopedAllow(values: TomlDocument, path: string): Scope[] {
+  return scopeBlocks(values, "scoped_allow", ["emails", "paths"], path).map(({ at, block, remotes }) => {
+    const emails = stringList(block, "emails", at);
+    const paths = stringList(block, "paths", at);
+    if (emails.length + paths.length === 0) throw new ConfigError(`${at} has no "emails" or "paths" to allow`);
+    if (paths.some(isBlanketPath)) {
+      throw new ConfigError(`${at}: one of its paths takes in the whole home folder or a temp folder`);
+    }
+    return { remotes, terms: [], emails, paths };
+  });
+}
+
+// Every [[key]] block with its remotes. An error names the block by its number, never by what's in it, which can be a
+// private term.
+function scopeBlocks(values: TomlDocument, key: string, keys: string[], path: string) {
+  const value = values[key] ?? [];
+  if (!Array.isArray(value) || value.some((v) => typeof v === "string")) {
+    throw new ConfigError(`${path}: write "${key}" as [[${key}]] blocks`);
+  }
+  return (value as TomlDocument[]).map((block, i) => {
+    const at = `${path}: [[${key}]] block ${i + 1}`;
+    if (Object.keys(block).some((k) => k !== "remotes" && !keys.includes(k))) {
+      const names = [...keys, "remotes"].map((k) => `"${k}"`).join(", ");
+      throw new ConfigError(`${at} has a key other than ${names}; the file's own keys go above its first block`);
+    }
+    const remotes = stringList(block, "remotes", at);
+    if (remotes.length === 0) throw new ConfigError(`${at} has no "remotes", which name the repositories it's for`);
+    remotes.forEach((glob, n) => {
+      const problem = remoteGlobProblem(glob);
+      if (problem !== undefined) throw new ConfigError(`${at}: remote ${n + 1} ${problem}`);
+    });
+    return { at, block, remotes };
+  });
+}
+
+// What's wrong with a glob over "host/owner/repo" names, if anything. Its host is one part, so "**" can't stand for a
+// host and make the next part, which looks like an owner, the host.
+function remoteGlobProblem(glob: string): string | undefined {
+  const [host = "", ...path] = globSegments(glob);
+  const shaped =
+    /^[\w.*?-]+(?::\d+)?$/.test(host) && host !== "**" &&
+    path.every((part) => /^[\w.~*?-]+$/.test(part)) &&
+    (path.length >= 2 || path.includes("**")) &&
+    !/\.git$/i.test(path.at(-1) ?? "");
+  if (!shaped) return `isn't written as host/owner/repo, with no scheme, user or ".git", as in "*/example-org/*"`;
+  if (!path.some((part) => /[a-z\d]/i.test(part))) return "names no owner or repository, only wildcards";
+  return undefined;
 }
 
 // A repository's file holds only an allowlist. It's checked in, so a private term in it would be posted.
@@ -147,6 +231,11 @@ export function loadRepoConfig(path: string, terms: string[]): RepoConfig {
   const values = parseText(source, path);
   if (Object.hasOwn(values, "terms")) {
     throw new ConfigError(`${path}: private terms belong in your own config file, never in a repository`);
+  }
+  for (const key of SCOPE_KEYS) {
+    if (Object.hasOwn(values, key)) {
+      throw new ConfigError(`${path}: ${key} belongs in your own config file, never in a repository`);
+    }
   }
   if (Object.hasOwn(values, "allowed_names")) {
     throw new ConfigError(
@@ -240,14 +329,22 @@ export function findRepoConfig(cwd: string): string | undefined {
   }
 }
 
-export function mergeRules(user: UserConfig, repo: Allowlists | undefined): Rules {
+// `to` names every repository the text may reach, undefined for one that can't be told. A scope applies only when
+// there's at least one and its remotes take in each.
+export function mergeRules(user: UserConfig, repo: Allowlists | undefined, to: (string | undefined)[] = []): Rules {
+  const scopes = user.scopes.filter(({ remotes }) => {
+    const matches = exemptMatcher(remotes.map((glob) => glob.toLowerCase()));
+    return to.length > 0 && to.every((name) => name !== undefined && matches(name));
+  });
+  const exempt = new Set(scopes.flatMap((s) => s.terms));
+  const userAllowedEmails = [...user.allowedEmails, ...scopes.flatMap((s) => s.emails)];
   return {
-    terms: user.terms,
+    terms: user.terms.filter((term) => !exempt.has(term)),
     allowedWords: [...user.allowedWords, ...(repo?.allowedWords ?? [])],
-    allowedEmails: [...user.allowedEmails, ...(repo?.allowedEmails ?? [])],
-    allowedPaths: [...user.allowedPaths, ...(repo?.allowedPaths ?? [])],
+    allowedEmails: [...userAllowedEmails, ...(repo?.allowedEmails ?? [])],
+    allowedPaths: [...user.allowedPaths, ...scopes.flatMap((s) => s.paths), ...(repo?.allowedPaths ?? [])],
     allowedNames: user.allowedNames,
-    userAllowedEmails: user.allowedEmails,
+    userAllowedEmails,
   };
 }
 
@@ -277,9 +374,20 @@ allowed_paths = []
 # A commit or tag message is checked when it's made only in a repository with a remote that leaves this machine;
 # pre-push checks the rest when they're pushed somewhere that does. Set this to check them all when they're made.
 check_local_commits = false
+
+# Blocks for named repositories only. Keep them last: a key below a block belongs to it. Each remote is a
+# "host/owner/repo" glob, and an entry applies only where every remote the text can reach matches.
+# [[term_exceptions]]
+# term = "example-private-project"
+# remotes = ["*/example-org/example-private-project"]
+#
+# [[scoped_allow]]
+# remotes = ["*/example-org/*"]
+# emails = ["first.last@example.com"]
+# paths = ["~/.config/example-tool"]
 `;
 
-function allowLists(values: Record<string, TomlValue>, path: string, extra: string[]): Allowlists {
+function allowLists(values: TomlDocument, path: string, extra: string[]): Allowlists {
   for (const key of Object.keys(values)) {
     if (!Object.hasOwn(ALLOW_KEYS, key) && !extra.includes(key)) {
       throw new ConfigError(`${path}: unknown key "${key}"`);
@@ -292,18 +400,20 @@ function allowLists(values: Record<string, TomlValue>, path: string, extra: stri
   };
 }
 
-function stringList(values: Record<string, TomlValue>, key: string, path: string): string[] {
+function stringList(values: TomlDocument, key: string, path: string): string[] {
   const value = values[key];
   if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new ConfigError(`${path}: "${key}" must be an array of strings`);
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new ConfigError(`${path}: "${key}" must be an array of strings`);
+  }
   return value;
 }
 
-function parseFile(path: string): Record<string, TomlValue> {
+function parseFile(path: string): TomlDocument {
   return parseText(readText(path), path);
 }
 
-function parseText(source: string, path: string): Record<string, TomlValue> {
+function parseText(source: string, path: string): TomlDocument {
   try {
     return parseToml(source);
   } catch (e) {

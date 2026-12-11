@@ -847,3 +847,49 @@ test("a reason the hook can't mask, since the terms can't be read, gives only wh
   assert.match(reason, /the check failed[^]*arrays may hold only strings/);
   assert.doesNotMatch(reason, new RegExp(TERM));
 });
+
+test("the hook applies a scoped entry to the repository a post goes to, when it can tell", () => {
+  const scoped = join(scratch, "scoped-config");
+  mkdirSync(scoped);
+  writeFileSync(
+    join(scoped, "config.toml"),
+    `terms = ["${TERM}"]\n[[term_exceptions]]\nterm = "${TERM}"\nremotes = ["*/example-org/*"]\n`,
+  );
+  const at = (name: string, url: string) => {
+    const dir = join(scratch, name);
+    assert.equal(spawnSync("git", ["init", "-q", dir], { env }).status, 0);
+    assert.equal(spawnSync("git", ["remote", "add", "origin", url], { cwd: dir, env }).status, 0);
+    return dir;
+  };
+  const matching = at("scoped-matching", "git@github.com:example-org/example.git");
+  const other = at("scoped-other", "git@github.com:another-org/example.git");
+  const decide = (call: object, cwd: string) => hook({ ...call, cwd }, undefined, { SECOND_READ_CONFIG_DIR: scoped });
+  const cases: [object, string, boolean][] = [
+    [bash(`git commit -m "${LEAKY}"`), matching, false],
+    [bash(`git commit -m "${LEAKY}"`), other, true],
+    [bash(`cd ${matching} && git commit -m "${LEAKY}"`), other, false],
+    [bash(`cd ${other} && git commit -m "${LEAKY}"`), matching, true],
+    [bash(`git remote set-url origin x; git commit -m "${LEAKY}"`), matching, true],
+    // After a cd in a group, the folder isn't known.
+    [bash(`{ cd ${matching}; }; gh pr create -t T -b "${LEAKY}"`), matching, true],
+    [bash(`gh pr create -t T -b "${LEAKY}"`), matching, false],
+    [bash(`gh pr create -t T -b "${LEAKY}"`), other, true],
+    [bash(`gh api repos/example-org/example/issues -f title="${LEAKY}"`), other, false],
+    [bash(`gh api repos/another-org/example/issues -f title="${LEAKY}"`), matching, true],
+    // Each post in a call is checked for its own repository.
+    [bash(`gh issue comment 1 -R example-org/example -b "${LEAKY}"; gh issue comment 1 -R another-org/x -b "${LEAKY}"`), matching, true],
+    [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "example-org", repo: "example", title: LEAKY } }, other, false],
+    [{ tool_name: "mcp__github__create_issue", tool_input: { owner: "another-org", repo: "example", title: LEAKY } }, matching, true],
+  ];
+  for (const [call, cwd, denied] of cases) {
+    const result = decide(call, cwd);
+    assert.equal(result.denied, denied, JSON.stringify(call) + result.reason);
+    if (denied) assert.match(result.reason, MASKED);
+  }
+  // An exempted term is still masked in a report of something else.
+  const { reason } = decide(bash(`git commit -m "Moves ${TERM} to ~/notes-${TERM}/a."`), matching);
+  assert.match(reason, /1 finding/);
+  // A column would tell the term's length.
+  assert.match(reason, /\n {2}1\s+home path\s+"~\/notes-\[private term\]\/a"/);
+  assert.doesNotMatch(reason, new RegExp(TERM));
+});

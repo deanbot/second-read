@@ -3,6 +3,7 @@ import { basename, delimiter, join, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
 import { shQuote } from "./git.ts";
 import { escapeRegExp } from "./normalize.ts";
+import type { Destination } from "./remotes.ts";
 import { UNKNOWN } from "./shell.ts";
 
 export const SHIM_MARKER = "# Added by second-read: the gh shim.";
@@ -250,6 +251,22 @@ export interface GhPost {
   assets: string[];
   // Stdin is read only when it's piped in, never from a terminal.
   stdinIfPiped?: boolean;
+  // Where it goes, unless that's a gist, a repository of its own, or unclear.
+  to?: Destination;
+}
+
+// An issue's or pull request's URL, up to its repository.
+const ITEM_URL = /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/(?:issues|pull)\/\d+(?:[/?#]|$)/;
+
+// Where a posting command goes: to what --repo names, and to the repository of an issue or pull request given by its
+// URL, which gh takes over --repo. When some arguments are URLs and some aren't, it isn't clear.
+function ghDestination([group = "", action = ""]: string[], repos: string[], args: string[]): Destination | undefined {
+  if (!["issue", "pr", "release", "label"].includes(group)) return undefined;
+  const items = ["issue", "pr"].includes(group) && !["create", "new"].includes(action);
+  const urls = items ? args.filter((arg) => arg.includes("://")) : [];
+  if (urls.length > 0 && urls.length < args.length) return undefined;
+  const named = [...repos, ...urls.map((url) => ITEM_URL.exec(url)?.[1] ?? "")];
+  return named.length > 0 ? { repos: named } : { from: "gh" };
 }
 
 // The text a posting gh command sends, or undefined for any other command, which passes straight through.
@@ -283,6 +300,7 @@ export function parseGh(args: string[]): GhPost | undefined {
     flag in posting.flags || posting.valued.includes(flag) || flag === "-R" || flag === "--repo";
   // The arguments, the command words first.
   const positional: string[] = [];
+  const repos: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
@@ -305,7 +323,8 @@ export function parseGh(args: string[]): GhPost | undefined {
     }
     const field = posting.flags[name];
     if (field === undefined) {
-      if (value === undefined && takesValue(name)) i++;
+      if (value === undefined && takesValue(name)) value = args[++i];
+      if (name === "-R" || name === "--repo") repos.push(value ?? "");
       continue;
     }
     if (value === undefined) value = args[++i];
@@ -316,6 +335,8 @@ export function parseGh(args: string[]): GhPost | undefined {
     else post[field].push(value);
   }
   posting.args?.(post, positional.slice(2));
+  const to = ghDestination(words, repos, positional.slice(2));
+  if (to !== undefined) post.to = to;
   return post;
 }
 

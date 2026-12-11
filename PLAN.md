@@ -61,6 +61,14 @@ So the check has to run **before** a post goes out, and it can't rely on the per
     exception is the account's own default folder, built from the home folder the OS account names rather than
     `HOME`, which no repository can choose: there a missing file means no terms yet, and a home folder that's a
     git repository is fine;
+  - `[[term_exceptions]]` and `[[scoped_allow]]` blocks in the user's file let a private term, or emails and paths,
+    through to named repositories only. `remotes` globs are matched against each remote's URL reduced to
+    `host/owner/repo`, and have to write out some of the owner or repository. An entry applies only when every
+    repository the text can reach matches: a push's URL; for a commit message or `check`, every fetch and push URL of
+    every remote; for a `gh` or GitHub tool post, the repository it names, or for `gh`, when it names none, every
+    remote and saved default. No remote, a local one, a URL that can't be read, or a post whose repository isn't clear
+    means no exception. An exception covers all its term matches, and an excepted term is still masked in a report.
+    An error in a block gives its number, never its term or globs;
   - a repository's `.second-read.toml`: an allowlist only, never private terms. Anyone with write access can change
     it, so an entry that switches a whole check off is an error, and `pre-push` refuses a change to it until the
     new version's blob id, or the id of the commit that deletes it, is given. Its `exempt_files` globs name files

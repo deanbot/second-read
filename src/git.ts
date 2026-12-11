@@ -66,18 +66,26 @@ export function isLocalUrl(url: string, platform: NodeJS.Platform): boolean {
   return slash >= 0 && slash < colon;
 }
 
-// Whether any remote of the repository at `cwd` leaves the machine, by each fetch and push URL git would use, with
-// insteadOf and pushInsteadOf applied. A repository with no remotes doesn't. Anything git can't answer counts as
-// leaving.
+// Each remote of the repository at `cwd`, with every fetch and push URL git would use, insteadOf and pushInsteadOf
+// applied. A remote with no URL is an error.
+export function remoteUrls(cwd: string, env: NodeJS.ProcessEnv): Map<string, string[]> {
+  const remotes = new Map<string, string[]>();
+  for (const name of git(["remote"], cwd, env).split("\n").filter(Boolean)) {
+    const all = [[], ["--push"]].map((push) => {
+      const urls = git(["remote", "get-url", ...push, "--all", name], cwd, env).split("\n").filter(Boolean);
+      if (urls.length === 0) throw new GitError(`remote ${name} has no URL`);
+      return urls;
+    });
+    remotes.set(name, all.flat());
+  }
+  return remotes;
+}
+
+// Whether any remote of the repository at `cwd` leaves the machine. A repository with no remotes doesn't. Anything git
+// can't answer counts as leaving.
 export function remotesLeave(cwd: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
   try {
-    for (const name of git(["remote"], cwd, env).split("\n").filter(Boolean)) {
-      for (const push of [[], ["--push"]]) {
-        const urls = git(["remote", "get-url", ...push, "--all", name], cwd, env).split("\n").filter(Boolean);
-        if (urls.length === 0 || urls.some((url) => !isLocalUrl(url, platform))) return true;
-      }
-    }
-    return false;
+    return [...remoteUrls(cwd, env).values()].flat().some((url) => !isLocalUrl(url, platform));
   } catch {
     return true;
   }

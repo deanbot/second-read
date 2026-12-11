@@ -158,6 +158,56 @@ whole folder. A glob made only of wildcards and dots, such as `**` or `**/*.*`, 
 every file; one for dotfiles, such as `**/.*`, is fine. Commit and tag messages, branch and tag names, and everything
 the `gh` shim sends are still checked in full, a gist's files included: a gist is a post of its own.
 
+### Exceptions for named repositories
+
+A private project's name is fine to post in that project's own repository. Your own `config.toml` can let a private
+term, an email or a path through to the repositories it names, and nowhere else:
+
+```toml
+[[term_exceptions]]
+term = "example-private-project"
+remotes = ["*/example-org/example-private-project"]
+
+[[scoped_allow]]
+remotes = ["*/example-org/*"]
+emails = ["first.last@example.com"]
+paths = ["~/.config/example-tool"]
+```
+
+These blocks go last in the file, since a key below one belongs to it. A repository's `.second-read.toml` can't hold
+either, and still can't name an excepted term.
+
+- **`term`** is one of your `terms`. The exception covers everything that term matches, in any case and with its words
+  joined any way. Your other terms are still checked, even where they overlap it.
+- **`emails`** works as `allowed_emails` does: your own address has to be written out in full. **`paths`** works as
+  `allowed_paths` does, but can't take in all of `~` or a temp folder.
+- **`remotes`** are globs over `host/owner/repo`, in any case. A remote's URL is read as that whichever form it has:
+  `https://`, `ssh://` or `git@host:`, with or without a user and `.git`. `*` and `?` stay within one part, and `**`
+  takes in any number of them. Some of the owner or repository has to be written out, so `*/*/*` and
+  `github.com/**` are errors.
+
+An entry applies only when every repository the text can reach matches one block's `remotes`:
+
+- **A push:** the URL it goes to.
+- **A commit or tag message, and `second-read check`:** every fetch and push URL of every remote. With no remote yet,
+  or one that's a folder, nothing is let through.
+- **A `gh` post, in the shim and the plugin:** the repository the command names, with `--repo`, an issue's or pull
+  request's URL, or a `gh api repos/<owner>/<repo>/…` endpoint. One named without its host is on `GH_HOST`, or else
+  `github.com`. When it names none, `GH_REPO`, or else every remote and the default `gh repo set-default` saved.
+- **A GitHub tool's post, in the plugin:** the `owner` and `repo` it's given, on `github.com`.
+
+Anything else is checked as usual: gists, `gh repo`, GraphQL, other `gh api` endpoints, and in the plugin, a call that
+could change the folder, the remotes, git's or `gh`'s config, or `gh`'s default repository before the post is made.
+
+Three limits:
+
+- `pre-push` checks only commits the remote doesn't have yet, going by the branches git last saw there. To point a
+  remote at another repository, remove it and add it again (`git remote remove`, then `git remote add`) rather than use
+  `git remote set-url`, which keeps the old repository's branches.
+- `gh` logged in to a single host other than `github.com` takes that host by default, which isn't read: set
+  `GH_HOST`, or write the host in `--repo`.
+- The plugin's model check doesn't read these blocks, so it can still refuse a post that names a private project.
+
 ## The guards
 
 ```sh
