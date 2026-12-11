@@ -53,7 +53,7 @@ export function bashPosts(command: string, cwd: string, home: string): Post[] {
 type Written = Map<string, string>;
 
 // An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
-const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)=/;
+const STEERING = /^(GIT_\w*|BASH_ENV|ENV|ZDOTDIR)\+?=/;
 
 // Builtins that export or set a variable for the rest of the script.
 const EXPORTS = new Set(["export", "declare", "typeset", "local", "readonly"]);
@@ -625,7 +625,7 @@ function unwrap(
 ): string[] {
   let i = 0;
   for (;;) {
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[i]!)) i++;
     const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
     if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
     if (words[i] !== undefined && (hiddenName(words[i]!) || patterns[i])) return [UNREAD_NAME, words[i]!];

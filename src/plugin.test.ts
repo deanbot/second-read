@@ -278,6 +278,7 @@ test("a commit or tag message in a local-only repository with second-read's pre-
     `git remote add origin https://example.com/example.git && git commit -m "${LEAKY}"`,
     `git config remote.origin.url git@example.com:example/example.git && git commit -m "${LEAKY}"`,
     `GIT_DIR=../other/.git git commit -m "${LEAKY}"`,
+    `GIT_DIR+=../other/.git git commit -m "${LEAKY}"`,
     `export GIT_DIR=../other/.git; git commit -m "${LEAKY}"`,
     `git --git-dir=../other/.git commit -m "${LEAKY}"`,
     `git -c remote.origin.url=https://example.com/x.git commit -m "${LEAKY}"`,

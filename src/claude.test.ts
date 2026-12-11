@@ -320,6 +320,12 @@ test("bashPosts reads a command word that is a glob or brace expansion as a name
   // An array assignment's words aren't a command, and a command substitution in one is still read.
   assert.deepEqual(texts(`files=(src/*.ts); git commit -m M`), [["this commit message", "M"]]);
   assert.deepEqual(texts(`arr+=(a*) && git commit -m M`), [["this commit message", "M"]]);
+  // An append, with a part the shell fills in, is an assignment too, before a command or alone.
+  assert.deepEqual(texts(`for f in *; do files+=("$f"); done; git commit -m M`), [["this commit message", "M"]]);
+  for (const command of [`files+=("$f")`, `files+=($(ls))`, `A+=x`]) assert.deepEqual(texts(command), [], command);
+  for (const command of [`x+=1 git commit -m M`, `x+=(a) git commit -m M`]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
   for (const command of [
     `x=($(git commit -m M))`,
     `x=(<(git commit -m M))`,
