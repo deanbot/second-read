@@ -278,26 +278,58 @@ function namesCommand(word: string): boolean {
 function braced(word: string): string[] | undefined {
   const done: string[] = [];
   const left = [word];
-  for (let next = left.pop(); next !== undefined; next = left.pop()) {
-    if (done.length + left.length > 200) return undefined;
-    // The innermost braces first, so that what's in them has none.
-    const [all, inside] = /\{([^{}]*(?:,|\.\.)[^{}]*)\}/.exec(next) ?? [];
+  for (let steps = 0; left.length > 0; steps++) {
+    if (steps > 100) return undefined;
+    const next = left.pop()!;
+    // The innermost braces first, so that what's in them has none. With no comma or range they're plain text.
+    const [all, inside = ""] = /\{([^{}]*)\}/.exec(next) ?? [];
+    const parts = inside.includes(",") ? inside.split(",", 102) : [inside.includes("..") ? "*" : `\0${inside}\0`];
     if (all === undefined) done.push(next);
-    else for (const part of inside!.includes(",") ? inside!.split(",") : ["*"]) left.push(next.replace(all, () => part));
+    else for (const part of parts) left.push(next.replace(all, () => part));
   }
   return done;
 }
 
-// Whether a glob or a brace expansion can give a run name: […] and ? are one character, and * any text, as are a group
-// in parentheses and … for what the shell around it fills in.
+// A glob's parts: "*" for any text, "?" for any one character, as a […] is, and a character for itself. A group in
+// parentheses, and what follows it, is any text.
+function* globParts(glob: string): Generator<{ wild?: "*" | "?"; char?: string }> {
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "(" || ("?*+@!".includes(c) && glob[i + 1] === "(")) return yield { wild: "*" };
+    if (c === "[") {
+      // A ] that comes first, or in a name such as [:alpha:], doesn't end it.
+      let end = i + 1;
+      if (/[!^]/.test(glob[end] ?? "")) end++;
+      if (glob[end] === "]") end++;
+      while (end < glob.length && glob[end] !== "]") {
+        end += /^\[([:.=])[^\]]{0,30}\1\]/.exec(glob.slice(end, end + 40))?.[0].length ?? 1;
+      }
+      yield end < glob.length ? { wild: "?" } : { char: c };
+      if (end < glob.length) i = end;
+    } else yield c === "*" || c === "?" ? { wild: c } : { char: c.toLowerCase() };
+  }
+}
+
+// Whether a glob or a brace expansion can give a run name. What the shell around it fills in, as …, is any text.
+// The work is bounded, and a word past the bound is taken as one that can.
 function globsRunName(word: string): boolean {
   if (!/[*?[{(]/.test(word)) return false;
+  if (word.length > 5000) return true;
   const words = braced(word.replaceAll("…", "*"));
-  return words === undefined || words.some((w) => {
-    const last = w.slice(w.lastIndexOf("/") + 1).replace(/[?*+@!]?\(.*$/s, "*");
-    const source = last.replace(/\[[^\]]+\]|[^]/g, (c) =>
-      c === "*" ? ".*" : c === "?" || c.length > 1 ? "." : c.replace(/[^\w]/, "\\$&"));
-    return [...RUN_NAMES].some((run) => new RegExp(`^${source}$`, "is").test(run));
+  if (words === undefined) return true;
+  return words.some((w) => {
+    const last = w.slice(w.lastIndexOf("/") + 1);
+    return [...RUN_NAMES].some((run) => {
+      // How many of the name's characters the parts so far can have matched.
+      let matched = [0];
+      for (const { wild, char } of globParts(last)) {
+        if (wild === "*") matched = [...run.slice(matched[0]), ""].map((_, k) => matched[0]! + k);
+        else matched = matched.filter((k) => wild === "?" || run[k] === char).map((k) => k + 1);
+        // A [ that's never closed stops here too, so no more than one is looked for to the end.
+        if (matched.length === 0) return false;
+      }
+      return matched.includes(run.length);
+    });
   });
 }
 

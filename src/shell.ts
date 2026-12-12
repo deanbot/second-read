@@ -105,10 +105,13 @@ export function parseShell(source: string, defined = new Set<string>()): SimpleC
 // and a lone { are left alone.
 function pattern(text: string, bare: string): Pattern {
   let glob = /[*?]/.test(bare);
+  // With no , or .. after one {, none follows a later one either.
+  let separated = true;
   for (let p = 0; p < bare.length; p++) {
     if (bare[p] === "[" && text.indexOf("]", p + 1) > 0) glob = true;
-    if (bare[p] === "{") {
+    if (separated && bare[p] === "{") {
       const separator = /,|\.\./.exec(bare.slice(p + 1));
+      separated = separator !== null;
       if (separator && bare.indexOf("}", p + 1 + separator.index + separator[0].length) > 0) return "brace";
     }
   }

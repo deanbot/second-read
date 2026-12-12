@@ -1328,6 +1328,9 @@ test("a command the parser doesn't read is refused when its words name git, gh o
     "emulate sh -c true", "busybox sh -c true", "tcsh -c true", "coproc git status", "repeat 1 git status", "coproc gi\"t\" status", "coproc $G status", "coproc eval x", "coproc tcsh x", "sudo --odd true",
     "env -S true", "$G commit", "gi? commit", "/usr/bin/[g]it commit", "{git,x} commit", "GI* commit", "ls; b*h x", "/usr/bin/* commit", "{g,x}it commit", "{/usr/bin/git,x} commit",
     "{a,{b,g}i}t commit", "g{a..z}t commit", "g(i|x)t commit", "@(gi|x)t commit", "[!a]?t commit", "[gx]h pr", "* commit",
+    "g[[:alpha:]]t commit", "[[:lower:]]it commit", "g[]i]t commit", "g[!]]t commit", "g[^]x]t commit", "[[.g.]x]it commit", "[(g]it commit",
+    "repeat 1 g[[:alpha:]]t x", "repeat 1 g[]i]t x", "repeat 1 g[!]]t x", "*i*t commit", "g** x", "g?? x", "{{x},gi?} commit",
+    `g[${"x".repeat(300)}]t commit`,
     "repeat 1 gi? status", "repeat 1 /usr/bin/[g]it status", "coproc {g,x}it status", "((gi? status) )", "((x (gi?) ) )", "((x;gi? ) )", `${"{a,b}".repeat(20)} x`, "repeat 1 true;g*t x", "echo $(git commit -m M)", "f() { git commit -m M; }", "git status",
     'eval "$X"', "(git status)", "case x in x) git status;; esac", "x=$(echo hi", "bash x.sh", "gh pr view 1", 'true; ((gi"t" status) )', "gh pr comment 1 -F /missing/body.md",
   ]) {
@@ -1342,10 +1345,28 @@ test("a command the parser doesn't read is refused when its words name git, gh o
     "alias ..='cd ..'", 'mytool "renders (a) list"', "mytool \"insert into t values ('a')\"", 'mytool "select count(*) from t"',
     "mytool 'items[*].{a:b, c:d}'", 'mytool --format="{{.Names}} {{.Image}}"', 'mytool "$X"', 'mytool "a$X b"',
     'log "[info] starting"', 'log "[info] (a) done"', 'mytool "[1/3] building"', 'mytool --title "[WIP] x y"', 'mytool "[info] $X is done"',
-    'mytool "[].{name:name, id:id}"', 'mytool "src/**/*.{ts, tsx}"', "mytool '*/5 * * * * x'", 'mytool "{a,b} c"', 'mytool "x? (a) b"',
+    'mytool "[].{name:name, id:id}"', 'mytool "src/**/*.{ts, tsx}"', "mytool '*/5 * * * * x'", 'mytool "{a,b} c"', 'mytool "x? (a) b"', 'mytool "[[:alpha:]] x"', 'mytool "[]a] x"', 'mytool "git? x?y"'.replace("git?", "gitt?"),
+    'mytool "{x} y"', 'mytool "[ab x"', 'mytool "g[ab x"', 'mytool "?????? x"', 'mytool "{g}?t x"', 'mytool "x (a) g[t y"', 'mytool "gi?? x"', 'mytool "x* y"',
     'mytool "select * from t where a in (select (b) from c)"',
   ]) {
     assert.deepEqual(bashPosts(command, repo, home), [], command);
+  }
+});
+
+test("a long glob or brace expansion among an unread command's words is decided at once", () => {
+  const start = Date.now();
+  for (const glob of ["*", "*?", "[a]*", "*x", "[", "[[:a", "[[:a:]", "{", "{}", "{,", "{a,b}", "(", "a,", "{a..b}", "?", "[]"]) {
+    const word = glob.repeat(3000);
+    const many = `${glob.repeat(9)}x `.repeat(2000);
+    for (const text of [`${word}x done`, `{${word}}x done`, `(a) ${word}x`, `(a) ${many}`]) bashPosts(`mytool '${text}'`, repo, home);
+  }
+  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  assert.deepEqual(bashPosts(`mytool '${"*".repeat(3000)}x done'`, repo, home), []);
+  bashPosts(`mytool '${"{".repeat(200_000)}x done'`, repo, home);
+  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  // One past what the parser works through is taken as one that can give a run name.
+  for (const word of ["*".repeat(6000) + "x", `{${"a,".repeat(101)}b}`, `{${"a,".repeat(300)}b}`, "{a,b}".repeat(8)]) {
+    assert.equal(unreadRunner(`mytool '${word} done'`), "mytool");
   }
 });
 

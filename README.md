@@ -448,8 +448,9 @@ A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is den
 `gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
 script that calls one or that it can't read, since it may run that word: run the command by itself instead. Such a
 script is read as a command line is, so one whose own command isn't read is denied when it names `git`, as in
-`npx vitest -t "reads git output"`. Text that only reads as odd syntax or as a glob, and names nothing that could run,
-passes, as in `log "[info] (a) done"`. An `alias` for one of them is denied too. A relative path, as in
+`npx vitest -t "reads git output"`. So is one with a glob that can match such a name, as text that starts with `* `, or
+`f(x) returns 1`, does. Text that only reads as odd syntax or as a glob, and names nothing that could run, passes, as in
+`log "[info] (a) done"`. An `alias` for one of them is denied too. A relative path, as in
 `eslint src/git`, isn't such a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and
 `brew`, are left alone, and so is a package manager's install or uninstall (`npm install gh`), with no option
 before the verb but `-g`, `-y`, `-q` and their like. Where another command that doesn't run its arguments is denied,
@@ -559,7 +560,8 @@ If the hook itself fails or times out, the call is denied. A hook that can't run
 If `claude` isn't on the hook's `PATH`, or can't reach the model, the model check refuses every post, but no other
 call. Turn the model check off in `/config` until it can.
 
-Before Claude Code 2.1.295, the hook's `onFailure` setting is ignored, so a hook that crashes lets the call through.
+Before Claude Code 2.1.295, the hook's `onFailure` setting is ignored, so a hook that crashes or times out lets the
+call through.
 
 A setup script can tell whether the plugin is in place with `claude plugin list --json`, which lists it as
 `"id": "second-read@second-read"` with `"enabled": true`.
