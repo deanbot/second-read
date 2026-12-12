@@ -1237,9 +1237,16 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   const target = `gh api ${endpoint ?? ""}`.trim();
   const kind = apiKind(endpoint ?? "");
   const texts: [where: string, text: string, label: string][] = [];
+  let hidden = false;
   for (const { field, typed } of fields) {
     const eq = field.indexOf("=");
     const key = eq < 0 ? field : field.slice(0, eq);
+    if (key.includes(UNKNOWN)) {
+      // Which field it is, and where its value starts, isn't known.
+      hidden = true;
+      texts.push([`a field of ${target}`, unknown(shown(field)), "a field of this gh api request"]);
+      continue;
+    }
     if (eq < 0 || DESTINATION_KEYS.has(key)) continue;
     const value = field.slice(eq + 1);
     const text = typed && value.startsWith("@") ? read(value.slice(1)) : value;
@@ -1247,7 +1254,7 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   if (endpoint === "graphql") {
     const query = texts.find(([where]) => where.startsWith("the query field"))?.[1];
-    if (query !== undefined && !query.includes(UNKNOWN) && !/\bmutation\b/.test(query)) return [];
+    if (!hidden && query !== undefined && !query.includes(UNKNOWN) && !/\bmutation\b/.test(query)) return [];
   }
   if (input !== undefined) {
     const text = read(input);

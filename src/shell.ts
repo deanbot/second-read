@@ -279,7 +279,7 @@ const CLOSERS = new Map([
 ]);
 
 // Two characters that mean something else together than apart.
-const JOINED = /^(?:&[&>]|\|[|&]|;[;&|]|\(\(|<[<>(&]|>[>(&|]|=\(|[0-9}][<>])$/;
+const JOINED = /^(?:&[&>]|\|[|&]|;[;&|]|\(\(|<[<>(&-]|>[>(&|]|=\(|[0-9}][<>])$/;
 
 interface Heredoc {
   delimiter: string;
@@ -750,15 +750,21 @@ class Parser {
       const start = this.i;
       // The start of a line that a backslash at its end joins to the next, unless the delimiter is quoted.
       let begun = "";
+      let joined = false;
       while (this.i < s.length) {
         const end = s.indexOf("\n", this.i);
         const stop = end < 0 ? s.length : end;
         let line = s.slice(this.i, stop);
         this.i = stop + 1;
-        if (heredoc.stripTabs) line = line.replace(/^\t+/, "");
+        // The tabs of a joined line stay. Where the line before it is empty, bash takes them off and zsh doesn't.
+        if (heredoc.stripTabs && joined && begun === "" && line.startsWith("\t")) {
+          this.unread.push("<<- with a \\ at the end of an empty line, before a tab");
+        } else if (heredoc.stripTabs && !joined) line = line.replace(/^\t+/, "");
         if (begun + line === heredoc.delimiter) break;
-        const goesOn = !heredoc.quoted && /\\*$/.exec(line)![0].length % 2 === 1;
-        begun = goesOn ? begun + line.slice(0, -1) : "";
+        let text = line.length;
+        while (line[text - 1] === "\\") text--;
+        joined = !heredoc.quoted && (line.length - text) % 2 === 1;
+        begun = joined ? begun + line.slice(0, -1) : "";
         lines.push(line + "\n");
       }
       const body = lines.join("");

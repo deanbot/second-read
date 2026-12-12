@@ -245,6 +245,19 @@ test("a word that assigns one element of an array is read as a command name the 
   assert.equal(bashPosts("a[1]=--body; gh pr comment $a --body M", repo, home)[0]?.unreadName, "a[1]=--body");
 });
 
+test("a gh api field whose key the shell fills in is unknown text", () => {
+  for (const field of ['-f "$F"', '-F "$F"', '--raw-field "$F"', '--field="$F"', '"-f$F"', '-f "$F=a"', '-f "a$F"', '-f "${F:-a=b}"']) {
+    for (const endpoint of ["repos/o/r/issues", "graphql -f query='query { viewer { login } }'"]) {
+      const command = `gh api ${endpoint} ${field}`;
+      const found = texts(command).filter(([where]) => where?.startsWith("a field of"));
+      assert.equal(found.length, 1, command);
+      assert.ok(found[0]![1]!.includes(UNKNOWN), command);
+    }
+  }
+  assert.deepEqual(texts('gh api repos/o/r/issues -f owner="$O" -f title=T').map(([, text]) => text), ["T"]);
+  assert.deepEqual(texts("gh api -X GET search/issues -f \"$F\""), []);
+});
+
 test("a word after -- is read in a tag's call too", () => {
   assert.deepEqual(texts("git tag -m M -f -- $V"), [["this tag message", "M"]]);
   assert.equal(bashPosts("git tag -m M --sort -- $V", repo, home)[0]?.unreadWord, "$V");

@@ -486,6 +486,8 @@ Its limits:
 - **Some plain text is denied:** in double quotes, a `$` straight before `=`, `~` or `^` is read as zsh's expansion.
   Single quotes work.
 - **Arrays set in some forms aren't known as arrays.**
+- **A filled-in word among a wrapper's options is refused only where the wrapper runs the post itself.**
+- **A program the plugin runs reads its own settings,** and the plugin waits for it.
 - **Long text is slow to read** when it's a word of a command the plugin doesn't read, or has many parts the shell
   fills in: about two seconds for 200 KB, and ten for 400 KB.
 - **Which commands of a list run isn't followed:** each is read as one that runs.

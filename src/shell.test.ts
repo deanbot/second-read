@@ -97,7 +97,7 @@ test("parseShell reads a line continuation as joining the text around it", () =>
   assert.deepEqual(parseShell("c <<< \\\n a")[0]?.stdin, { text: "a\n" });
   assert.deepEqual(parseShell("c < \\\n a")[0]?.stdin, { file: "a" });
   // Where it joins two characters into one operator, it's syntax the parser doesn't read.
-  for (const source of ['c "$\\\n(d)"', "c $\\\n{X}", "c $\\\n'a'", "c <\\\n<E\na\nE", "c <\\\n(d)", "c 3\\\n<a", "c &\\\n>a", "c >\\\n>a"]) {
+  for (const source of ['c "$\\\n(d)"', "c $\\\n{X}", "c $\\\n'a'", "c <\\\n<E\na\nE", "c <\\\n(d)", "c 3\\\n<a", "c <<\\\n-E\n\ta\n\tE\nd", "c &\\\n>a", "c >\\\n>a"]) {
     assert.ok(parseShell(source).some((c) => c.unread !== undefined), source);
   }
 });
@@ -108,6 +108,20 @@ test("parseShell ends a heredoc at its delimiter as the shell joins its lines", 
   assert.deepEqual(read("c <<EOF\na\nEO\\\nF\nd"), [["c", "a\nEO"], ["d", undefined]]);
   assert.deepEqual(read("c <<E\na \\\\\nE\nd"), [["c", "a \\\n"], ["d", undefined]]);
   assert.deepEqual(read("c <<'E'\na \\\nE\nd"), [["c", "a \\\n"], ["d", undefined]]);
+  // With <<-, a joined line keeps its tabs.
+  assert.deepEqual(read("c <<-EF\n\ta\n\tE\\\n\tF\nb\n\tEF\nd"), [["c", "a\nE\tF\nb\n"], ["d", undefined]]);
+  assert.deepEqual(read("c <<-EF\n\ta\n\tE\\\nF\nd"), [["c", "a\nE"], ["d", undefined]]);
+  // After an empty line the shells differ, so it's syntax the parser doesn't read.
+  const unread = (source: string) => parseShell(source).some((c) => c.unread !== undefined);
+  assert.equal(unread("c <<-EF\n\t\\\n\tEF\nb\nEF"), true);
+  assert.equal(unread("c <<-EF\n\\\nEF"), false);
+  assert.equal(unread("c <<EF\n\\\n\tEF\nEF"), false);
+});
+
+test("parseShell reads a long run of backslashes in a heredoc at once", () => {
+  const start = performance.now();
+  parseShell(`c <<E\n${"\\".repeat(200_000)}a\nE`);
+  assert.ok(performance.now() - start < 2000);
 });
 
 test("parseShell marks each word that is an unquoted glob or brace expansion, and leaves quoted ones as written", () => {

@@ -640,6 +640,18 @@ test("the hook refuses a relative body file after chdir, which only some shells 
   assert.match(post(`chdir sub; gh pr comment 5 -F ${join(at, "body.md")}`).reason, MASKED);
 });
 
+test("the hook reads a heredoc whose lines are joined to the end the shell gives it", () => {
+  const post = (body: string) => hook(bash(`gh pr comment 5 -F - <<-EF\n${body}\n\tEF`));
+  assert.match(post(`\tE\\\n\tF\n\t${LEAKY}`).reason, MASKED);
+  assert.equal(post(`\tE\\\n\tF\n\t${CLEAN}`).denied, false);
+  // A line continuation inside the operator.
+  assert.ok(hook(bash(`cat <<\\\n-E\n\ta\n\tE\ngit commit -m "${LEAKY}"`)).denied);
+});
+
+test("the hook refuses a gh api field whose key the shell fills in", () => {
+  assert.match(hook(bash('gh api repos/o/r/issues -f "$F"')).reason, /a field of gh api repos\/o\/r\/issues: \$F/);
+});
+
 test("the hook names double quotes as the fix for a word bash can split", () => {
   assert.match(
     hook(bash("git commit -m M $X")).reason,
