@@ -254,6 +254,8 @@ export interface GhPost {
   assets: string[];
   // Stdin is read only when it's piped in, never from a terminal.
   stdinIfPiped?: boolean;
+  // The one issue or pull request it's given, as written.
+  item?: string;
   // Where it goes, unless that's a gist, a repository of its own, or unclear.
   to?: Destination;
 }
@@ -338,7 +340,11 @@ export function parseGh(args: string[]): GhPost | undefined {
     else post[field].push(value);
   }
   posting.args?.(post, positional.slice(2));
-  const to = ghDestination(words, repos, positional.slice(2));
+  const given = positional.slice(2);
+  if (given.length === 1 && ["issue", "pr"].includes(words[0]!) && !["create", "new"].includes(words[1]!)) {
+    post.item = given[0]!;
+  }
+  const to = ghDestination(words, repos, given);
   if (to !== undefined) post.to = to;
   return post;
 }

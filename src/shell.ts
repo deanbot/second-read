@@ -55,7 +55,13 @@ export function around(block: Block | undefined, test: (block: Block) => boolean
 }
 
 // A word with a brace expansion is "brace", whatever else it has; one with only a glob is "glob".
-export type Pattern = false | "glob" | "brace";
+// "split" is a word with an unquoted part the shell fills in, which bash splits at its blanks.
+export type Pattern = false | "glob" | "brace" | "split";
+
+// Whether the shell turns a word into the names it matches or the words it lists.
+export function isGlob(pattern: Pattern | undefined): boolean {
+  return pattern === "glob" || pattern === "brace";
+}
 
 // Commands in the order they'd run, with subshells, lists and pipes flattened, and the commands inside $(…) and
 // backticks ahead of the one they're in. A keyword such as `if` or `do` in front of a command is dropped. The commands
@@ -157,7 +163,7 @@ function runsText(words: string[]): boolean {
 // printf with a plain format.
 export function output(command: SimpleCommand, defined: Set<string>): string | undefined {
   // A glob prints the files it finds, and a brace expansion the words it becomes.
-  if (command.patterns?.some(Boolean)) return undefined;
+  if (command.patterns?.some(isGlob)) return undefined;
   const [written, ...args] = command.words;
   const name = written === undefined ? undefined : (equalsName(written) ?? written);
   if (name !== undefined && defined.has(name)) return undefined;
@@ -764,6 +770,7 @@ class Parser {
     };
     let quoted = false;
     let expands = false;
+    let splits = false;
     // Whether the word's first character, past empty quotes such as "", is an unquoted =.
     let equals = false;
     // Whether the word has parentheses straight after text, which zsh reads as a glob's group and bash's extglob as
@@ -815,8 +822,11 @@ class Parser {
       } else if (c === "$" && s[this.i + 1] === '"') {
         this.i++;
       } else if (c === "$") {
+        // $((…)), $#, $? and $$ give a number.
+        if (!s.startsWith("$((", this.i) && /^\$[\w({@*!=~^-]/.test(s.slice(this.i, this.i + 2))) splits = true;
         written(this.dollar(false));
       } else if (c === "`") {
+        splits = true;
         written(this.backtick());
       } else {
         if ("*?[{".includes(c)) expands = true;
@@ -830,7 +840,7 @@ class Parser {
     if (s[this.i] === "(" && assigns()) {
       return { text: text + this.array(), quoted, expands, pattern: false };
     }
-    const isPattern = pattern(text, bare) || (grouped ? "glob" : false);
+    const isPattern = pattern(text, bare) || (grouped ? "glob" : splits ? "split" : false);
     // See equalsName. A lone = is left as it is.
     if (equals && text.length > 1) text = unknown(text);
     return { text, quoted, expands, pattern: isPattern };

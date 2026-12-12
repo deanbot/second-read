@@ -97,9 +97,12 @@ test("parseShell marks each word that is an unquoted glob or brace expansion, an
     assert.deepEqual(patterns(`${word} commit`), [["brace", false]], word);
   }
   // Quoted, escaped or filled-in parts are taken as written, and a [ or { that opens nothing isn't a pattern.
-  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `\${x}`]) {
+  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `"\${x}"`]) {
     assert.deepEqual(patterns(`${word} commit`), [undefined], word);
   }
+  // An unquoted part the shell fills in can be split, but a number can't.
+  for (const word of ["${x}", "$x", "a$(b)", "`b`", '"a"$1', "$@", "$=x"]) assert.deepEqual(patterns(`c ${word}`).at(-1), [false, "split"], word);
+  for (const word of ['"$x"', "$((1))", "$#", "$?", "$$", "$'a'", '$"a"', "a$", "\\$x", "'$x'"]) assert.deepEqual(patterns(`c ${word}`), [undefined], word);
   // A lone { opens a group, which is dropped with the flag beside it.
   const { block: _, ...group } = parseShell(`{ a* x; }`)[0]!;
   assert.deepEqual(group, { words: ["a*", "x"], expands: true, patterns: ["glob", false] });

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -93,7 +95,7 @@ test("bashPosts marks an asset gh or the shell expands as a glob, and one the sh
     `gh release upload v1 'dist/*.tgz'`,
     `gh release upload v1 "$DIR"/app.tgz`,
     `gh release upload v1 "dist/app.tgz#$LABEL"`,
-    `gh release upload v1 $(ls dist/x)`,
+    `gh release upload v1 "$(ls dist/x)"`,
   ]) {
     const [asset] = texts(command).filter(([where]) => where?.includes("asset"));
     assert.ok(asset?.[1]?.includes(UNKNOWN), command);
@@ -110,7 +112,135 @@ test("bashPosts reads a body file from the folder the command runs in", () => {
   assert.equal(post?.text, "From a file.\n");
   assert.equal(post?.cwd, join(repo, "sub"));
   assert.equal(bashPosts(`git -C sub commit -F body.md`, repo, home)[0]?.text, "From a file.\n");
-  assert.throws(() => bashPosts(`gh pr comment 5 -F missing.md`, repo, home), /ENOENT/);
+});
+
+test("a body file that isn't a regular file it can open is unknown text, and a link to a regular file is read", async () => {
+  const at = join(scratch, "kinds");
+  mkdirSync(at);
+  assert.equal(spawnSync("mkfifo", [join(at, "pipe")]).status, 0);
+  symlinkSync(join(at, "pipe"), join(at, "to-pipe"));
+  symlinkSync(join(repo, "sub", "body.md"), join(at, "to-file"));
+  symlinkSync(join(at, "gone"), join(at, "to-nothing"));
+  writeFileSync(join(at, "closed"), "x", { mode: 0o000 });
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(join(at, "socket"), done));
+  try {
+    for (const file of [
+      "pipe", "to-pipe", "socket", ".", "missing.md", "to-nothing", "to-file/x", "/dev/null", "/dev/zero",
+      ...(process.getuid?.() === 0 ? [] : ["closed"]),
+    ]) {
+      for (const command of [
+        `gh pr comment 5 -F ${file}`, `gh pr comment 5 -F - < ${file}`, `git commit -F ${file}`, `gh api repos/o/r/issues --input ${file}`,
+        `gh api repos/o/r/issues -F body=@${file}`, `gh gist create ${file}`,
+      ]) {
+        const found = bashPosts(command, at, home).map((p) => p.text);
+        assert.ok(found.some((text) => text.includes(`${file}, which isn't a regular file it can open`)), command);
+      }
+    }
+  } finally {
+    server.close();
+  }
+  assert.equal(bashPosts("gh pr comment 5 -F to-file", at, home)[0]?.text, "From a file.\n");
+  // A file the command writes first is read as what it writes.
+  assert.equal(bashPosts("echo hi > missing.md; gh pr comment 5 -F missing.md", at, home)[0]?.text, "hi\n");
+});
+
+test("a word bash can split into options is refused in a git or gh call that posts", () => {
+  const refused = (command: string) => bashPosts(command, repo, home)[0]?.unreadWord;
+  for (const [command, word] of [
+    ["git commit $X", "$X"],
+    ["git commit -m M $X", "$X"],
+    ["git commit -m M a$X", "a$X"],
+    ["git commit --date=$X -m M", "--date=$X"],
+    ["git -C $X commit -m M", "$X"],
+    ["git tag -m M $(git describe)", "$(git describe)"],
+    ["git commit -m M `cat files`", "`cat files`"],
+    ["git commit $(echo -m M)", "-m M"],
+    ["git commit -m -- $X", "$X"],
+    ["git commit -m M $X -- a", "$X"],
+    ['git commit -m M "a"$X', "a$X"],
+    ["git commit -m M ${X:-a}", "${X:-a}"],
+    ["git commit -m M $1", "$1"],
+    ["gh pr comment 5 --body M $X", "$X"],
+    ["gh pr comment $PR $X --body M", "$PR"],
+    ["gh pr comment $PR -R $PR --body M", "$PR"],
+    ["gh pr comment $(cat pr) --body M", "$(cat pr)"],
+    ["gh pr comment a$PR --body M", "a$PR"],
+    ["gh pr comment ${PR:-5} --body M", "${PR:-5}"],
+    ["gh pr create --title T --body B $X", "$X"],
+    ["gh pr create --title T --body B --base $X", "$X"],
+    ["gh release create $TAG --notes N", "$TAG"],
+    ["gh label create $NAME", "$NAME"],
+    ["gh api repos/$O/r/issues -f title=T", "repos/$O/r/issues"],
+    ["xargs gh pr comment 5 --body M", "the arguments xargs adds"],
+    ["xargs gh pr comment --body M", "the arguments xargs adds"],
+    ["xargs -n 2 git commit -m M", "the arguments xargs adds"],
+    ["set -A a -- --body M; gh pr comment $a", "$a"],
+    ["read -A a; gh pr comment $a --body M", "$a"],
+    ["read -r -a a; gh pr comment $a --body M", "$a"],
+    ["builtin read -aa; gh pr comment $a --body M", "$a"],
+    ["xargs -J % git commit -m M %", "the arguments xargs adds"],
+    ["xargs -J % gh pr comment % --body M", "the arguments xargs adds"],
+    ["xargs -L 1 gh pr comment --body M", "the arguments xargs adds"],
+    ["xargs -n 1 -L 1 gh pr comment --body M", "the arguments xargs adds"],
+    ["xargs -n 1 git commit -m M", "the argument xargs adds"],
+    ["xargs -n 1 gh pr comment 5 --body M", "the argument xargs adds"],
+    ["xargs -n 1 gh pr create --title T --body M", "the argument xargs adds"],
+    ["xargs -I{} git commit -m M {}", "the argument xargs adds"],
+    ["xargs -I{} git commit -m M {}x", "the argument xargs addsx"],
+    ["xargs -I{} gh pr comment {} {} --body M", "the argument xargs adds"],
+    ["xargs -I{} -n 2 git commit -m M", "the arguments xargs adds"],
+    ["mapfile -t a; gh pr comment $a --body M", "$a"],
+  ] as const) {
+    assert.equal(refused(command), word, command);
+  }
+  for (const command of [
+    'git commit -m M "$X"', "git commit -m M -- $FILES", 'git -C "$X" commit -m M', "git commit -m M $((1 + 2))", "X=$Y git commit -m M", "git commit -m M $'a b'",
+    "git commit -m M > $LOG", "set -- a; git commit -m M", "xargs git commit -m M --", "xargs -I{} git commit -m M a{}",
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+  for (const command of [
+    "gh pr comment $PR --body M", "gh pr comment --body M ${PR}", "gh issue comment $1 -b M", "gh pr review --approve $PR -b M",
+    'gh pr comment "$(cat pr)" --body M', 'gh pr comment 5 -R "$REPO" -b M', "read -r PR; gh pr comment $PR -b M", "set -e; gh pr comment $PR -b M", "set -- PR; gh pr comment $PR -b M",
+    "xargs -n 1 gh pr comment -b M", "xargs -I{} gh pr comment {} -b M", "xargs -n1 -I% gh issue comment % -b M", "xargs -I{} -n 1 gh pr comment {} -b M",
+  ]) {
+    assert.equal(texts(command).find(([where]) => where?.includes("body"))?.[1], "M", command);
+    assert.equal(refused(command), undefined, command);
+  }
+  for (const command of [
+    "git log $X", "git add $FILES", "gh pr view $PR --json $F", "gh api repos/$O/$R/pulls/$N", "gh api graphql -f query='query { viewer { login } }' -F n=$N",
+    "gh run view $(cat id)", "xargs gh pr view",
+  ]) {
+    assert.deepEqual(bashPosts(command, repo, home), [], command);
+  }
+});
+
+test("a word echo prints that the shell fills in is named in the post it's piped to", () => {
+  assert.match(texts("echo Note: $X | gh pr comment 5 -F -")[0]?.[1] ?? "", /^Note: \u{E000}\$X/u);
+});
+
+test("a word that assigns one element of an array is read as a command name the shell fills in", () => {
+  assert.equal(bashPosts("a[1]=--body; gh pr comment $a --body M", repo, home)[0]?.unreadName, "a[1]=--body");
+});
+
+test("a relative file isn't known in a folder a wrapper, git -C or chdir gives", () => {
+  for (const command of [
+    'git -C "$X" commit -F sub/body.md', 'git -C sub -C "$X" commit -F body.md', "env -C sub git commit -F body.md", 'env -C "$X" gh pr comment 5 -F sub/body.md',
+    "env --chdir=sub gh pr comment 5 -F sub/body.md", "sudo -D sub gh pr comment 5 -F sub/body.md", 'chdir "$X"; gh pr comment 5 -F sub/body.md',
+    "env -C sub sh -c 'gh pr comment 5 -F sub/body.md'",
+  ]) {
+    const [post] = bashPosts(command, repo, home);
+    assert.ok(post?.text.includes(UNKNOWN), command);
+    assert.equal(post?.unsure, true, command);
+  }
+  const full = join(repo, "sub", "body.md");
+  for (const command of [
+    `git -C "$X" commit -F ${full}`, `git -C "$X" -C ${repo} commit -F sub/body.md`, `env -C sub gh pr comment 5 -F ${full}`, "chdir sub; gh pr comment 5 -F body.md",
+    "sudo -u x gh pr comment 5 -F sub/body.md",
+  ]) {
+    assert.equal(bashPosts(command, repo, home)[0]?.text, "From a file.\n", command);
+  }
 });
 
 test("bashPosts reads gh api fields and bodies that post, and leaves reads alone", () => {
@@ -941,9 +1071,10 @@ test("bashPosts reads text xargs adds as text the shell fills in", () => {
 });
 
 test("bashPosts reads the command behind xargs past a wrapper, as it reads one behind any wrapper", () => {
-  // xargs adds its input after the message, as another word, which git reads as a path.
-  for (const command of [`xargs sudo git commit -m M`, `xargs env git commit -m M`, `xargs -0 nice git commit -m M`]) {
-    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  // xargs adds its input after the message, as other words, which git reads as options or, after --, as paths.
+  for (const wrapped of [`xargs sudo`, `xargs env`, `xargs -0 nice`]) {
+    assert.equal(bashPosts(`${wrapped} git commit -m M`, repo, home)[0]?.unreadWord, "the arguments xargs adds", wrapped);
+    assert.deepEqual(texts(`${wrapped} git commit -m M --`), [["this commit message", "M"]], wrapped);
   }
   for (const command of [`xargs sudo -h x git commit -m M`, `xargs env -S 'git commit -m M'`]) {
     const posts = bashPosts(command, repo, home);
