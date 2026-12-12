@@ -258,6 +258,80 @@ test("a gh api field whose key the shell fills in is unknown text", () => {
   assert.deepEqual(texts("gh api -X GET search/issues -f \"$F\""), []);
 });
 
+test("a shortened long option of git commit or git tag is read as the one option it fits", () => {
+  const commit = "this commit message", tag = "this tag message";
+  for (const [command, expected] of [
+    ["git commit --mess=M", [[commit, "M"]]],
+    ["git commit --mess M", [[commit, "M"]]],
+    ["git commit --m M", [[commit, "M"]]],
+    ["git commit --fil sub/body.md", [[`${commit}, from sub/body.md`, "From a file.\n"]]],
+    ["git commit --fil=sub/body.md", [[`${commit}, from sub/body.md`, "From a file.\n"]]],
+    ["git commit -m M --trail T", [[commit, "M"], [`a trailer of ${commit}`, "T"]]],
+    ["git commit -m M --trail=T", [[commit, "M"], [`a trailer of ${commit}`, "T"]]],
+    ["git tag v1 --mess M", [[tag, "M"]]],
+    ["git tag v1 --mess=M", [[tag, "M"]]],
+    ["git tag v1 --fi sub/body.md", [[`${tag}, from sub/body.md`, "From a file.\n"]]],
+    ["git tag v1 -m M --tr T", [[tag, "M"], [`a trailer of ${tag}`, "T"]]],
+    // The value of a shortened option is no option, and a switch takes none.
+    ["git commit --auth --fil --mess M", [[commit, "M"]]],
+    ["git commit --auth --zzz --mess M", [[commit, "M"]]],
+    ["git commit -Sm --mess M", [[commit, "M"]]],
+    ["git tag v1 --no-contains --zzz --mess M", [[tag, "M"]]],
+    ["git commit --amen --mess M", [[commit, "M"]]],
+    ["git commit --no-mess --mess M", [[commit, "M"]]],
+    ["git commit --no-edit --all --mess M", [[commit, "M"]]],
+    ["git commit --unif 3 --mess M", [[commit, "M"]]],
+    // A value, and a path after --, is left as it's written.
+    ["git commit -m --mess", [[commit, "--mess"]]],
+    ["git commit -am --zzz", [[commit, "--zzz"]]],
+    ["git commit -m M -- --zzz", [[commit, "M"]]],
+    ["git commit --mess=M --amen -- $F", [[commit, "M"]]],
+    ["git -c commit.gpgsign=false commit --mess M", [[commit, "M"]]],
+    ["git commit --no-no-verify --no-no-post --mess M", [[commit, "M"]]],
+    ["git tag v1 --with HEAD -m M", [[tag, "M"]]],
+    ["git tag v1 --without --zzz -m M", [[tag, "M"]]],
+  ] as const) {
+    assert.deepEqual(texts(command), expected, command);
+  }
+  for (const [command, option] of [
+    ["git commit --a -m M", "--a"],
+    ["git commit --re=x -m M", "--re"],
+    ["git commit --zzz -m M", "--zzz"],
+    ["git tag --s -m M", "--s"],
+    ["git commit --allow-emp -m M", "--allow-emp"],
+  ] as const) {
+    const posts = bashPosts(command, repo, home);
+    assert.deepEqual(posts.map((p) => p.unreadOption), [option], command);
+  }
+  // A word the shell fills in is named as it's written.
+  assert.equal(bashPosts("git commit --mess=$X", repo, home)[0]?.unreadWord, "--mess=$X");
+  // gh takes only full names, and another git command's options aren't read.
+  assert.deepEqual(texts("gh pr comment 5 --bod B --body M"), [["the body of this comment", "M"]]);
+  assert.deepEqual(texts("git log --on"), []);
+});
+
+test("a -C value that equals a later word isn't read as that word", () => {
+  const commit = "this commit message", tag = "this tag message";
+  for (const [command, expected] of [
+    ["git -C commit --no-pager commit -m M", [[commit, "M"]]],
+    ["git -C commit --no-pager commit --mess M", [[commit, "M"]]],
+    ["git -C tag --git-dir=x tag v1 -m M", [[tag, "M"]]],
+    ["git -C tag -C -- tag v1 --mess M", [[tag, "M"]]],
+  ] as const) {
+    assert.deepEqual(texts(command), expected, command);
+  }
+});
+
+test("the value of --attr-source and --shallow-file before the command is read past", () => {
+  for (const command of [
+    "git --attr-source HEAD commit -m M",
+    "git --attr-source=HEAD commit -m M",
+    "git --shallow-file F commit -m M",
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
+});
+
 test("a word after -- is read in a tag's call too", () => {
   assert.deepEqual(texts("git tag -m M -f -- $V"), [["this tag message", "M"]]);
   assert.equal(bashPosts("git tag -m M --sort -- $V", repo, home)[0]?.unreadWord, "$V");

@@ -361,7 +361,9 @@ It checks:
   and `gh api` calls that send fields (`-f`, `-F`, including `@file`) or an `--input` body, unless they're `GET`. A
   GraphQL query is checked when it's a mutation.
 - **`git commit` and `git tag` messages**, from `-m`, `-F` and `--trailer`, except in a repository whose remotes
-  never leave the machine (see the guards). What a push sends is the `pre-push` hook's to check.
+  never leave the machine (see the guards). What a push sends is the `pre-push` hook's to check. A long option written
+  shorter than its name is read as the one option it's short for, as git reads it (`--mess` for `--message`). One that
+  fits none of the command's options, or several, is denied: write it out. `gh` takes only full names.
 - **GitHub tools from MCP servers:** any tool with `github` in its name, in any case, apart from the ones that only
   read (`get_`, `list_`, `search_`, `_read`). Every string it's given is checked, except `owner` and `repo`. A
   file's contents are checked like the lines a push adds, so `exempt_files` applies to them.

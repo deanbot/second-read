@@ -652,6 +652,24 @@ test("the hook refuses a gh api field whose key the shell fills in", () => {
   assert.match(hook(bash('gh api repos/o/r/issues -f "$F"')).reason, /a field of gh api repos\/o\/r\/issues: \$F/);
 });
 
+test("the hook reads a shortened long option of git in full, and names the fix for one that fits none or several", () => {
+  writeFileSync(join(repo, "leaky.md"), LEAKY);
+  for (const command of [
+    `git commit --mess="${LEAKY}"`, `git commit --mess "${LEAKY}"`, "git commit --fil leaky.md", "git commit --fil=leaky.md",
+    `git commit -m "${CLEAN}" --trail "Note: ${LEAKY}"`, `git tag v1 --mess "${LEAKY}"`, `git tag v1 --mess="${LEAKY}"`,
+    "git tag v1 --fil leaky.md", `git tag v1 -m "${CLEAN}" --trail="Note: ${LEAKY}"`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /\[private term\]/, command);
+  }
+  assert.equal(hook(bash(`git commit --mess "${CLEAN}"`)).denied, false);
+  for (const option of ["--a", "--zzz"]) {
+    assert.match(
+      hook(bash(`git commit ${option} -m "${CLEAN}"`)).reason,
+      new RegExp(`\`${option}\` isn't the full name[^]*Nothing was posted; write the option out in full`),
+    );
+  }
+});
+
 test("the hook names double quotes as the fix for a word bash can split", () => {
   assert.match(
     hook(bash("git commit -m M $X")).reason,
