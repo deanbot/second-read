@@ -118,6 +118,13 @@ test("parseShell ends a heredoc at its delimiter as the shell joins its lines", 
   assert.equal(unread("c <<EF\n\\\n\tEF\nEF"), false);
 });
 
+test("parseShell drops a command substitution's trailing newlines in time linear in their number", () => {
+  const start = performance.now();
+  const [command] = parseShell(`c "$(printf '%s' '${"\n".repeat(200_000)}a\n\n')"`).slice(-1);
+  assert.ok(performance.now() - start < 2000);
+  assert.equal(command?.words[1]?.length, 200_001);
+});
+
 test("parseShell reads a long run of backslashes in a heredoc at once", () => {
   const start = performance.now();
   parseShell(`c <<E\n${"\\".repeat(200_000)}a\nE`);

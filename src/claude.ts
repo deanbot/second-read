@@ -39,6 +39,8 @@ export interface Post {
   unreadWord?: string;
   // Whether double quotes around that word make it one the parser reads.
   quotable?: boolean;
+  // For a git call with a long option whose name fits none of the command's, or several, that name.
+  unreadOption?: string;
   // For shell syntax the parser doesn't read, such as a case statement it can't read to its end, that text as written.
   unreadSyntax?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
@@ -230,9 +232,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       else posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
       const word = gitPattern(args, argPatterns) ?? filledIn(name, args, state.arrays);
-      const filled = word === undefined ? filledWord(name, args, argPatterns, false, out.split) : undefined;
-      if (filled !== undefined) posts.push({ ...unreadWord(filled.word, dir), quotable: filled.quotable });
-      else posts.push(...(word === undefined ? gitPosts(args, stdin, dir, files, state) : [unreadWord(word, dir)]));
+      const full = writtenOut(args);
+      const filled = word === undefined ? filledWord(name, full.args, argPatterns, false, out.split) : undefined;
+      if (word !== undefined) posts.push(unreadWord(word, dir));
+      else if (filled !== undefined) posts.push({ ...unreadWord(filled.word, dir), quotable: filled.quotable });
+      else if (full.unread !== undefined) posts.push(unreadOption(full.unread, dir));
+      else posts.push(...gitPosts(full.args, stdin, dir, files, state));
     } else if (runsUnread(words, dir, home, state)) {
       const form = shown(words[0]!);
       const text = unknown(`what ${form} runs`);
@@ -1039,6 +1044,11 @@ function unreadWord(word: string, dir: string): Post {
   return { where: "this command", kind: "commit", text: unknown(word), cwd: dir, unreadWord: shown(word) };
 }
 
+// A git call refused for a long option whose name is none of the command's, nor short for only one.
+function unreadOption(option: string, dir: string): Post {
+  return { where: "this command", kind: "commit", text: unknown(option), cwd: dir, unreadOption: option };
+}
+
 // A command's name, by its path's last part, without .exe, in lower case: a file system that ignores case runs
 // GIT as git, and reading it so everywhere only means a name that wouldn't run is checked too.
 function commandName(word: string): string {
@@ -1288,22 +1298,87 @@ interface MessageOptions {
   // Short options that take a value, and those that take one only when it's joined on, as in -S<key>.
   short: string;
   joined: string;
-  // Options that take no value.
+  // Options that take no value, or only one joined on.
   flags: string;
   switches: string[];
-  long: Record<string, "message" | "file" | "trailer" | "value">;
+  long: Record<string, MessageKind>;
+}
+
+type MessageKind = "message" | "file" | "trailer" | "value";
+
+// Each long option by its full name, with what it takes. git also takes --no- before an option that has none, and
+// leaves it out of one that has.
+const longOptions = new Map<MessageOptions, Map<string, MessageKind | "switch">>();
+function longOptionsOf(options: MessageOptions): Map<string, MessageKind | "switch"> {
+  let names = longOptions.get(options);
+  if (names === undefined) {
+    names = new Map([
+      ...options.switches.map((name) => [name, "switch"] as const),
+      ...Object.entries(options.long),
+    ]);
+    for (const name of [...names.keys()]) {
+      const other = name.startsWith("--no-") ? `--${name.slice(5)}` : `--no-${name.slice(2)}`;
+      if (!names.has(other)) names.set(other, "switch");
+    }
+    longOptions.set(options, names);
+  }
+  return names;
+}
+
+// A git call's words with each shortened long option written out: git takes a name that starts only one option's.
+// `unread` is the first that starts none, or several. An option's value, and what follows --, is left as it is.
+function writtenOut(args: string[]): { args: string[]; unread?: string } {
+  const options = gitOptions(args);
+  if (options === undefined) return { args };
+  const names = longOptionsOf(options);
+  const out = [...args];
+  let unread: string | undefined;
+  for (let i = args.indexOf(gitCommand(args)!) + 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("--")) {
+      if (takesNext(arg, options)) i++;
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    const given = eq < 0 ? arg : arg.slice(0, eq);
+    const fits = names.has(given) ? [given] : [...names.keys()].filter((name) => name.startsWith(given));
+    const name = fits[0];
+    if (name === undefined || fits.length > 1) {
+      unread ??= given;
+      continue;
+    }
+    out[i] = name + arg.slice(given.length);
+    if (eq < 0 && names.get(name) !== "switch") i++;
+  }
+  return { args: out, ...(unread === undefined ? {} : { unread }) };
+}
+
+// Whether a word of short options, as in -am, takes the next word as its last one's value.
+function takesNext(arg: string, options: MessageOptions): boolean {
+  if (!arg.startsWith("-")) return false;
+  for (let j = 1; j < arg.length; j++) {
+    if (options.joined.includes(arg[j]!)) return false;
+    if (options.short.includes(arg[j]!)) return j + 1 === arg.length;
+  }
+  return false;
+}
+
+function gitOptions(args: string[]): MessageOptions | undefined {
+  const command = gitCommand(args);
+  return command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
 }
 
 const COMMIT: MessageOptions = {
   where: KIND_NAMES.commit,
-  short: "mFCct",
+  short: "mFCctU",
   joined: "Su",
   flags: "aeinopqsvz",
   switches: [
-    "--all", "--allow-empty", "--allow-empty-message", "--amend", "--branch", "--dry-run", "--edit", "--gpg-sign",
-    "--include", "--interactive", "--long", "--no-edit", "--no-gpg-sign", "--no-post-rewrite", "--no-signoff",
-    "--no-status", "--no-verify", "--null", "--only", "--patch", "--pathspec-file-nul", "--porcelain", "--quiet",
-    "--reset-author", "--short", "--signoff", "--status", "--untracked-files", "--verbose", "--verify",
+    "--ahead-behind", "--all", "--allow-empty", "--allow-empty-message", "--amend", "--branch", "--dry-run", "--edit",
+    "--end-of-options", "--gpg-sign", "--help", "--include", "--interactive", "--long", "--no-post-rewrite",
+    "--no-verify", "--null", "--only", "--patch", "--pathspec-file-nul", "--porcelain", "--quiet", "--reset-author",
+    "--short", "--signoff", "--status", "--untracked-files", "--verbose",
   ],
   long: {
     "--message": "message",
@@ -1318,6 +1393,8 @@ const COMMIT: MessageOptions = {
     "--template": "value",
     "--cleanup": "value",
     "--pathspec-from-file": "value",
+    "--unified": "value",
+    "--inter-hunk-context": "value",
   },
 };
 
@@ -1327,8 +1404,8 @@ const TAG: MessageOptions = {
   joined: "n",
   flags: "adefilsv",
   switches: [
-    "--annotate", "--column", "--create-reflog", "--delete", "--edit", "--force", "--ignore-case", "--list",
-    "--no-column", "--no-sign", "--omit-empty", "--sign", "--verify",
+    "--annotate", "--color", "--column", "--create-reflog", "--delete", "--edit", "--end-of-options", "--force",
+    "--help", "--ignore-case", "--list", "--omit-empty", "--sign", "--verify",
   ],
   long: {
     "--message": "message",
@@ -1469,8 +1546,7 @@ function filledWord(
   posts: boolean,
   before: string | undefined,
 ): { word: string; quotable: boolean } | undefined {
-  const command = name === "git" ? gitCommand(args) : undefined;
-  const git = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
+  const git = name === "git" ? gitOptions(args) : undefined;
   const api = name === "gh" && args[0] === "api";
   const takes = git
     ? (flag: string) => git.short.includes(flag[1]!) || git.joined.includes(flag[1]!)
@@ -1509,7 +1585,7 @@ function hiddenOption(arg: string, takes: (flag: string) => boolean): boolean {
 // Whether the word after this one may be its value: it's an option that takes one, or one that isn't listed.
 function mayTakeNext(arg: string, takes: (flag: string) => boolean, git: MessageOptions | undefined): boolean {
   if (!arg.startsWith("-")) return false;
-  if (arg.startsWith("--")) return !arg.includes("=") && !git?.switches.includes(arg);
+  if (arg.startsWith("--")) return !arg.includes("=") && (git === undefined || longOptionsOf(git).get(arg) !== "switch");
   for (let j = 1; j < arg.length; j++) {
     if (takes(`-${arg[j]}`)) return j + 1 === arg.length && !git?.joined.includes(arg[j]!);
     if (!git?.flags.includes(arg[j]!)) return true;

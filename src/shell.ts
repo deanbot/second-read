@@ -969,7 +969,7 @@ class Parser {
       this.closes(start, ")");
       // What a command inside a compound one prints isn't known to be all the substitution gives.
       const text = inner.length === 1 && inner[0]!.block === block ? this.prints(inner[0]!) : undefined;
-      return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
+      return text === undefined ? unknown(s.slice(start, this.i)) : withoutLastNewlines(text);
     }
     if (next === "{") {
       this.expansion(quoted);
@@ -1058,6 +1058,12 @@ class Parser {
     this.i++;
     return unescape(raw);
   }
+}
+
+function withoutLastNewlines(text: string): string {
+  let end = text.length;
+  while (text[end - 1] === "\n") end--;
+  return text.slice(0, end);
 }
 
 const ESCAPES: Record<string, string> = {

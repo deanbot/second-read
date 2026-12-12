@@ -775,6 +775,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `again.\n`
     );
   }
+  const option = posts.find((p) => p.unreadOption !== undefined)?.unreadOption;
+  if (option !== undefined) {
+    return (
+      `second-read: \`${option}\` isn't the full name of an option second-read knows here, or short for only one, so it ` +
+      `can't tell what the command posts.\nNothing was posted; write the option out in full, and try again.\n`
+    );
+  }
   const wrapped = posts.find((p) => p.unreadWrapper !== undefined)?.unreadWrapper;
   if (wrapped !== undefined) {
     const form = `\`${wrapped.wrapper} ${wrapped.option}\``;
