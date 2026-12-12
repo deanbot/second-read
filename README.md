@@ -444,10 +444,10 @@ function that runs `git "$@"`: write the subcommand out. So is a call that posts
 parameters or more than one element of an array, anywhere in a `${…}` (`gh pr comment 5 "${args[@]}"`), which can hold
 options: write the options out. zsh's flags (`${=name}`, `${(f)name}`) and bash's `${!name}` count as more than one. A
 lone variable or one element among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands
-for. In a call that posts, any other word with an unquoted part the shell fills in, as in `gh pr edit 5 --add-label
-$LABEL`, is denied, since bash splits it at its blanks and a piece can be an option: put it in double quotes. A lone
-`$PR` given as the one issue or pull request needs no quotes, and neither does a word after `--`, or a number such as
-`$((n + 1))`. A word `xargs` adds to a call that posts is denied the same way, unless it's added one at a time, with
+for. In a call that posts, any other word with an unquoted part the shell fills in is denied, since bash splits it at
+its blanks and a piece can be an option. `git tag $V` and `gh pr edit 5 --add-label $L` are denied; put the word in
+double quotes. A lone `$PR` given as the one issue or pull request needs no quotes, and neither does a word after `--`,
+or a number such as `$((n + 1))`. A word `xargs` adds to a call that posts is denied the same way, unless it's added one at a time, with
 `-n 1` or `-I`, as the issue or pull request, or after `--`. A name the script defines, such as a function called
 `echo`, isn't read as the command it's known as; a name that a heredoc's text only mentions isn't defined.
 
@@ -475,10 +475,8 @@ Its limits:
 - **Names are followed only where the script defines them in plain sight.** A name given its meaning by a file, or by
   assigning to the shell's own tables, isn't, and a file a function's body reads is read as it is before the command
   runs.
-- **Among the words of a command it doesn't read,** a string with no blank in it, or whose command name the shell fills
-  in, isn't taken for a script.
-- **Some patterns are read as plain text:** a glob in a wrapper's option value inside a string, a brace expansion with a
-  part that holds plain braces, and a zsh group at the start of a command in a string.
+- **A script given to a command it doesn't read is read only as far as the plugin can tell it is one.**
+- **Some syntax inside a string given to a command it doesn't read is read as plain text.**
 - **Some plain text is denied:** in double quotes, a `$` straight before `=`, `~` or `^` is read as zsh's expansion.
   Single quotes work.
 - **Long text is slow to read** when it's a word of a command the plugin doesn't read: about two seconds for 200 KB.
