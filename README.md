@@ -447,9 +447,10 @@ lone variable or one element among the operands, as in `gh pr comment "$PR" --bo
 for. In a call that posts, any other word with an unquoted part the shell fills in is denied, since bash splits it at
 its blanks and a piece can be an option. `git tag $V` and `gh pr edit 5 --add-label $L` are denied; put the word in
 double quotes. A lone `$PR` given as the one issue or pull request needs no quotes, and neither does a word after `--`,
-or a number such as `$((n + 1))`. A word `xargs` adds to a call that posts is denied the same way, unless it's added one at a time, with
-`-n 1` or `-I`, as the issue or pull request, or after `--`. A name the script defines, such as a function called
-`echo`, isn't read as the command it's known as; a name that a heredoc's text only mentions isn't defined.
+or a number such as `$((n + 1))`. A word `xargs` adds to a call that posts is denied the same way, unless it's added
+one at a time, with `-n 1` or `-I`, as the issue or pull request, or after `--`. A name the script defines, such as a
+function called `echo`, isn't read as the command it's known as; a name that a heredoc's text only mentions isn't
+defined.
 
 A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
 `gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
