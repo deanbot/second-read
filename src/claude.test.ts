@@ -1244,6 +1244,15 @@ yum install git
 apk add git
 cargo install gh
 gem install git
+npm -g install gh
+dnf -y install git
+apk --no-cache add git
+uv add git
+conda install git
+go install git
+pacman -S git
+npx vitest -t "[unit] adds"
+glab mr create --title "[WIP] x y"
 shellcheck -s bash x.sh
 shfmt -ln bash
 killall git
@@ -1295,6 +1304,10 @@ test("a command the parser doesn't read is refused when its words name git, gh o
     ["./npm install git", "./npm"],
     ["rg() { :; }; su -c 'rg git'", "su"],
     ["npm exec git commit", "npm"],
+    ["npm -g exec git commit", "npm"],
+    ["yarn git", "yarn"],
+    ["cargo run git", "cargo"],
+    ["uv run git commit", "uv"],
     ["npm --prefix install exec git commit", "npm"],
     ['npm() { :; }; npm install git', "npm"],
     ['log() { echo "$1"; }; log "git ok"', "log"],
@@ -1313,7 +1326,9 @@ test("a command the parser doesn't read is refused when its words name git, gh o
   for (const script of [
     "parallel git commit -m M", 'eval "git commit -m M"', "find . -exec git commit -m M {} +", 'trap "git commit -m M" EXIT',
     "emulate sh -c true", "busybox sh -c true", "tcsh -c true", "coproc git status", "repeat 1 git status", "coproc gi\"t\" status", "coproc $G status", "coproc eval x", "coproc tcsh x", "sudo --odd true",
-    "env -S true", "$G commit", "gi? commit", "/usr/bin/[g]it commit", "{git,x} commit", "GI* commit", "ls; b*h x", "echo $(git commit -m M)", "f() { git commit -m M; }", "git status",
+    "env -S true", "$G commit", "gi? commit", "/usr/bin/[g]it commit", "{git,x} commit", "GI* commit", "ls; b*h x", "/usr/bin/* commit", "{g,x}it commit", "{/usr/bin/git,x} commit",
+    "{a,{b,g}i}t commit", "g{a..z}t commit", "g(i|x)t commit", "@(gi|x)t commit", "[!a]?t commit", "[gx]h pr", "* commit",
+    "repeat 1 gi? status", "repeat 1 /usr/bin/[g]it status", "coproc {g,x}it status", "((gi? status) )", "((x (gi?) ) )", "((x;gi? ) )", `${"{a,b}".repeat(20)} x`, "repeat 1 true;g*t x", "echo $(git commit -m M)", "f() { git commit -m M; }", "git status",
     'eval "$X"', "(git status)", "case x in x) git status;; esac", "x=$(echo hi", "bash x.sh", "gh pr view 1", 'true; ((gi"t" status) )', "gh pr comment 1 -F /missing/body.md",
   ]) {
     const quoted = `'${script.replaceAll("'", "'\\''")}'`;
@@ -1326,6 +1341,9 @@ test("a command the parser doesn't read is refused when its words name git, gh o
     "mytool rc es nu", "alias ll='ls -la'", "mytool --tool=git", 'mytool "$(git log -1)"', 'mytool "$X is done"', "mytool 'cat notes.md'",
     "alias ..='cd ..'", 'mytool "renders (a) list"', "mytool \"insert into t values ('a')\"", 'mytool "select count(*) from t"',
     "mytool 'items[*].{a:b, c:d}'", 'mytool --format="{{.Names}} {{.Image}}"', 'mytool "$X"', 'mytool "a$X b"',
+    'log "[info] starting"', 'log "[info] (a) done"', 'mytool "[1/3] building"', 'mytool --title "[WIP] x y"', 'mytool "[info] $X is done"',
+    'mytool "[].{name:name, id:id}"', 'mytool "src/**/*.{ts, tsx}"', "mytool '*/5 * * * * x'", 'mytool "{a,b} c"', 'mytool "x? (a) b"',
+    'mytool "select * from t where a in (select (b) from c)"',
   ]) {
     assert.deepEqual(bashPosts(command, repo, home), [], command);
   }

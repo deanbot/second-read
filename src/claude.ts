@@ -256,13 +256,15 @@ const NON_RUNNERS = new Set([
   "shift", "read", "return", "exit", "break", "continue", "wait", "kill", "unalias", "for", "select",
   "pkill", "pgrep", "ps", "sleep", "date", "id", "whoami", "uname", "curl", "wget", "open", "code", "brew", "apt",
   "apt-get", "port", "node", "python", "python3", "perl", "ruby", "tsc",
-  "shellcheck", "shfmt", "killall", "lsof",
+  "shellcheck", "shfmt", "killall", "lsof", "pacman",
 ]);
 
 // Package managers, which don't run the packages they install or remove, named after the verb, but may run a command
 // given to another verb, as npm exec does.
-const PACKAGERS = new Set(["npm", "yarn", "pnpm", "pip", "pip3", "dnf", "yum", "apk", "cargo", "gem"]);
+const PACKAGERS = new Set(["npm", "yarn", "pnpm", "pip", "pip3", "dnf", "yum", "apk", "cargo", "gem", "uv", "conda", "go"]);
 const PACKAGE_VERBS = new Set(["install", "i", "add", "uninstall", "remove", "rm", "un", "del", "erase"]);
+// Options that take no value, which may come before the verb.
+const PACKAGE_FLAGS = new Set(["-g", "--global", "-y", "--yes", "-q", "--quiet", "--no-cache"]);
 
 // The names that mark a word as a command the parser would read. Rarer shells' names, such as rc, are ordinary words.
 const RUN_NAMES = new Set(["git", "gh", "sh", "bash", "zsh", "dash", "ksh", "fish"]);
@@ -270,6 +272,33 @@ const RUN_NAMES = new Set(["git", "gh", "sh", "bash", "zsh", "dash", "ksh", "fis
 // Whether a word is a command's name alone or its full path. A relative path, as in src/gh, is a file's.
 function namesCommand(word: string): boolean {
   return !word.includes("/") || isAbsolute(word);
+}
+
+// The words a brace expansion gives, with a range, as in {a..z}, as any text. None when there are too many to list.
+function braced(word: string): string[] | undefined {
+  const done: string[] = [];
+  const left = [word];
+  for (let next = left.pop(); next !== undefined; next = left.pop()) {
+    if (done.length + left.length > 200) return undefined;
+    // The innermost braces first, so that what's in them has none.
+    const [all, inside] = /\{([^{}]*(?:,|\.\.)[^{}]*)\}/.exec(next) ?? [];
+    if (all === undefined) done.push(next);
+    else for (const part of inside!.includes(",") ? inside!.split(",") : ["*"]) left.push(next.replace(all, () => part));
+  }
+  return done;
+}
+
+// Whether a glob or a brace expansion can give a run name: […] and ? are one character, and * any text, as are a group
+// in parentheses and … for what the shell around it fills in.
+function globsRunName(word: string): boolean {
+  if (!/[*?[{(]/.test(word)) return false;
+  const words = braced(word.replaceAll("…", "*"));
+  return words === undefined || words.some((w) => {
+    const last = w.slice(w.lastIndexOf("/") + 1).replace(/[?*+@!]?\(.*$/s, "*");
+    const source = last.replace(/\[[^\]]+\]|[^]/g, (c) =>
+      c === "*" ? ".*" : c === "?" || c.length > 1 ? "." : c.replace(/[^\w]/, "\\$&"));
+    return [...RUN_NAMES].some((run) => new RegExp(`^${source}$`, "is").test(run));
+  });
 }
 
 // Whether a command the parser doesn't read may run git, gh or a shell: one of its words is one's name, or a script
@@ -281,9 +310,8 @@ function runsUnread(words: string[], dir: string, home: string, { defined }: Sta
   const name = commandName(command);
   if (namesCommand(command) && NON_RUNNERS.has(name) && !defined.has(command)) return false;
   if (name === "fd" && !args.some((a) => /^(-[a-zA-Z]*[xX]|--exec)/.test(a))) return false;
-  if (PACKAGERS.has(name) && namesCommand(command) && !defined.has(command) && PACKAGE_VERBS.has(args[0] ?? "")) {
-    return false;
-  }
+  const verb = args.find((a) => !PACKAGE_FLAGS.has(a)) ?? "";
+  if (PACKAGERS.has(name) && namesCommand(command) && !defined.has(command) && PACKAGE_VERBS.has(verb)) return false;
   // A path under ~ or under a folder the shell fills in is a full one.
   const named = (word: string) => (namesCommand(word) || /^[\u{E000}~]/u.test(word)) && RUN_NAMES.has(commandName(word));
   // Read as a command line is, with no file read. What the shell around it fills in, shown as …, is text with no
@@ -295,15 +323,17 @@ function runsUnread(words: string[], dir: string, home: string, { defined }: Sta
     if (state.runs) return true;
     // Prose or a query, as in "renders (a) list" or "items[*].{a, b}", can read as syntax the parser doesn't or as a
     // glob: only text that names what could run, or has the shell fill a part in, is taken for a script then.
-    if (posts.length > 0 && /[$`]|\b(?:git|gh|eval|source|\w*sh)\b/i.test(text.replace(/['"\\]/g, ""))) {
+    const plain = text.replace(/['"\\]/g, "");
+    if (posts.length > 0 && /[$`]|\b(?:git|gh|eval|source|\w*sh)\b/i.test(plain)) {
       return posts.some((p) => !/^[^$`*?[{(=…]*…[^$`*?[{(=]*$/.test(p.unreadName ?? ""));
     }
     return posts.some(({ unreadSyntax, unreadName }) => {
-      if (unreadSyntax !== undefined) return false;
-      if (unreadName === undefined) return true;
-      // A glob can be a run name only when what's written before its first pattern character starts one.
-      const start = /^(?:.*\/)?([^/*?[{(]*)[*?[{(]/s.exec(unreadName.replaceAll("…", ""))?.[1]?.toLowerCase();
-      return start !== undefined && [...RUN_NAMES].some((run) => run.startsWith(start));
+      // Any word may be a command's name in syntax the parser doesn't read. A lone * there is a query's.
+      if (unreadSyntax !== undefined) {
+        const tokens = plain.split(/[\s;&|<>]+/).map((w) => w.replace(/^\(+|\)+$/g, ""));
+        return tokens.some((w) => w !== "*" && globsRunName(w));
+      }
+      return unreadName === undefined || globsRunName(unreadName);
     });
   };
   return args.some((arg) => {

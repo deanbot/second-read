@@ -448,13 +448,15 @@ A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is den
 `gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
 script that calls one or that it can't read, since it may run that word: run the command by itself instead. Such a
 script is read as a command line is, so one whose own command isn't read is denied when it names `git`, as in
-`npx vitest -t "reads git output"`. An `alias` for one of them is denied too. A relative path, as in
+`npx vitest -t "reads git output"`. Text that only reads as odd syntax or as a glob, and names nothing that could run,
+passes, as in `log "[info] (a) done"`. An `alias` for one of them is denied too. A relative path, as in
 `eslint src/git`, isn't such a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and
-`brew`, are left alone, and so is a package manager's install or uninstall (`npm install gh`). Where another command
-that doesn't run its arguments is denied, the fix is to add its name to that list. Others that mention a shell, such as
-`docker exec app bash`, are denied. So is a call of a function the script defines when an argument is `git` or starts
-with it, as in `log "git ok"`. A `trap`'s script with a part the shell fills in, as in `trap "rm -f $tmp" EXIT`, is
-denied; single-quote it. zsh's `emulate … -c` is denied as a script it can't find.
+`brew`, are left alone, and so is a package manager's install or uninstall (`npm install gh`), with no option
+before the verb but `-g`, `-y`, `-q` and their like. Where another command that doesn't run its arguments is denied,
+the fix is to add its name to that list. Others that mention a shell, such as `docker exec app bash`, are denied. So
+is a call of a function the script defines when an argument is `git` or starts with it, as in `log "git ok"`. A
+`trap`'s script with a part the shell fills in, as in `trap "rm -f $tmp" EXIT`, is denied; single-quote it. zsh's
+`emulate … -c` is denied as a script it can't find.
 
 What a program does by itself isn't read: code given to an interpreter (`node -e`, `python -c`, `perl -e`), `awk`'s
 `system()` and sed's `e`, and what a script file, `make` or `npm run` runs. A `cd` that an `&&` or `||`
