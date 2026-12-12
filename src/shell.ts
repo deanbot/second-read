@@ -278,6 +278,9 @@ const CLOSERS = new Map([
   ["{", "}"], ["if", "fi"], ["while", "done"], ["until", "done"], ["for", "done"], ["select", "done"],
 ]);
 
+// Two characters that mean something else together than apart.
+const JOINED = /^(?:&[&>]|\|[|&]|;[;&|]|\(\(|<[<>(&]|>[>(&|]|=\(|[0-9}][<>])$/;
+
 interface Heredoc {
   delimiter: string;
   quoted: boolean;
@@ -421,7 +424,7 @@ class Parser {
       if (c === " " || c === "\t") {
         this.i++;
       } else if (c === "\\" && s[this.i + 1] === "\n") {
-        this.i += 2;
+        this.continued();
       } else if (c === "\n") {
         this.i++;
         // A line that ends in a | goes on.
@@ -635,13 +638,24 @@ class Parser {
     return /^\([ \t]*\)/.test(this.s.slice(this.i, this.i + 64));
   }
 
+  // Past the line continuations here, outside quotes. The shell reads the text around them as joined, so where that makes
+  // one operator of two characters, or a redirection of a number before it, it's syntax the parser doesn't read.
+  private continued() {
+    const s = this.s;
+    const start = this.i;
+    while (s[this.i] === "\\" && s[this.i + 1] === "\n") this.i += 2;
+    if (JOINED.test((s[start - 1] ?? "") + (s[this.i] ?? ""))) {
+      this.unread.push(`${s[start - 1]}\\ at the end of a line, before ${s[this.i]}`);
+    }
+  }
+
   // Blanks, and when `lines`, newlines (with the heredocs they end) and comments too.
   private blanks(lines: boolean) {
     const s = this.s;
     while (this.i < s.length) {
       const c = s[this.i]!;
       if (c === " " || c === "\t") this.i++;
-      else if (c === "\\" && s[this.i + 1] === "\n") this.i += 2;
+      else if (c === "\\" && s[this.i + 1] === "\n") this.continued();
       else if (lines && c === "\n") {
         this.i++;
         this.heredocs();
@@ -705,7 +719,7 @@ class Parser {
     const fd = named ? "new" : m[1]!;
     const op = m[2]!;
     this.i += m[0].length;
-    while (this.s[this.i] === " " || this.s[this.i] === "\t") this.i++;
+    this.blanks(false);
     const target = /^[<>=]\(/.test(this.s.slice(this.i, this.i + 2))
       ? { text: this.processSubstitution(), quoted: false, expands: false, pattern: false }
       : this.word();
@@ -734,13 +748,17 @@ class Parser {
     for (const heredoc of this.pending) {
       const lines: string[] = [];
       const start = this.i;
+      // The start of a line that a backslash at its end joins to the next, unless the delimiter is quoted.
+      let begun = "";
       while (this.i < s.length) {
         const end = s.indexOf("\n", this.i);
         const stop = end < 0 ? s.length : end;
         let line = s.slice(this.i, stop);
         this.i = stop + 1;
         if (heredoc.stripTabs) line = line.replace(/^\t+/, "");
-        if (line === heredoc.delimiter) break;
+        if (begun + line === heredoc.delimiter) break;
+        const goesOn = !heredoc.quoted && /\\*$/.exec(line)![0].length % 2 === 1;
+        begun = goesOn ? begun + line.slice(0, -1) : "";
         lines.push(line + "\n");
       }
       const body = lines.join("");
@@ -803,7 +821,8 @@ class Parser {
       if (META.has(c)) break;
       if (c === "\\") {
         const next = s[this.i + 1];
-        this.i += 2;
+        if (next === "\n") this.continued();
+        else this.i += 2;
         if (next !== undefined && next !== "\n") written(next);
         quoted = true;
       } else if (c === "'") {
@@ -823,7 +842,7 @@ class Parser {
         this.i++;
       } else if (c === "$") {
         // $((…)), $#, $? and $$ give a number.
-        if (!s.startsWith("$((", this.i) && /^\$[\w({@*!=~^-]/.test(s.slice(this.i, this.i + 2))) splits = true;
+        if (!s.startsWith("$((", this.i) && /^\$(?:[\w({@*!=~^-]|\\\n)/.test(s.slice(this.i, this.i + 3))) splits = true;
         written(this.dollar(false));
       } else if (c === "`") {
         splits = true;
@@ -916,6 +935,22 @@ class Parser {
     const s = this.s;
     const start = this.i;
     const next = s[this.i + 1] ?? "";
+    // A line continuation between the $, with zsh's flags after it, and what it fills in.
+    const flags = /\$(?:[=~^]|\\\n)+/y;
+    flags.lastIndex = this.i;
+    const split = flags.exec(s)?.[0] ?? "";
+    if (split.includes("\\\n")) {
+      this.i += split.length;
+      const name = /\w+|[@*#?$!-]|/y;
+      name.lastIndex = this.i;
+      const filled = name.exec(s)![0];
+      this.i += filled.length;
+      const after = s[this.i] ?? "";
+      const opens = after === "(" || after === "{" || (after === "'" && !quoted);
+      if (filled === "" && opens) this.unread.push(`$\\ at the end of a line, before ${after}`);
+      const joined = split.replaceAll("\\\n", "");
+      return filled === "" ? joined : unknown(joined + filled);
+    }
     if (s.startsWith("$((", this.i)) {
       this.i++;
       this.arithmetic(true);

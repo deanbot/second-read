@@ -375,7 +375,8 @@ in the command, or in a file and pass its path, and name each asset. A body read
 when the command's input isn't known, as inside `bash -c` or after `exec <`, and so is what `echo` or `printf` pipes in
 when its output also goes to a file or it's given an unquoted glob or brace expansion. A body file is read only when
 it's a regular file, or a link to one. A pipe, a device, a socket, a folder and a path that can't be opened are text
-that isn't known, so a post with one is denied: pass a regular file's path.
+that isn't known, so a post with one is denied: pass a regular file's path. A settings file is read only when it's a
+regular file too, and otherwise the post is denied.
 
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
@@ -403,12 +404,13 @@ are read where they're written, and so are those of a `$(…)` inside `${…}`, 
 function's body, a case item or a `{ … }` group holds to its end, and after it the folder counts as one that isn't
 known: a file named by a relative path there can't be read beforehand, so give its full path, and no repository's
 `.second-read.toml` applies to a post made there until a `cd` to a full path. The same goes after a `cd` to a folder the
-shell fills in (`cd "$X"`, `cd -`), in `eval`, in a pipe or before a `&`, and for a command that a wrapper's option
-runs in another folder or `git -C` runs in one the shell fills in. A function's body runs in the folder it's
-called from, so a relative path in one can't be read beforehand either. A `cd` in a subshell or a `$(…)` leaves
-the folder after it as it was. What a pipe or a redirection gives a compound command, and what one gives the next
-command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it can't read;
-write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
+shell fills in (`cd "$X"`, `cd -`), in `eval`, in a pipe or before a `&`, for a command that a wrapper's option
+runs in another folder or `git -C` runs in one the shell fills in, and after `chdir`, which zsh has and bash doesn't. A
+function's body runs in the folder it's called from, so a relative path in one can't be read beforehand either. A `cd`
+in a subshell or a `$(…)` leaves the folder after it as it was. What a pipe or a redirection gives a compound command,
+and what one gives the next command or a file, is text that can't be read beforehand. A form it doesn't read is denied
+as syntax it can't read; write the commands out another way. Those are a `case` it can't read to its end, a line
+continuation inside an operator or between a `$` and the bracket or quote it opens, `coproc`, zsh's
 `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or with no `;` before its `do`, a
 command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob qualifiers (`*(e:…:)`), a `((…))`
 with a quote in it or whose closing parentheses aren't together, bash's `${ command; }`, zsh's `${(e)name}`, a comment
@@ -446,11 +448,14 @@ options: write the options out. zsh's flags (`${=name}`, `${(f)name}`) and bash'
 lone variable or one element among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands
 for. In a call that posts, any other word with an unquoted part the shell fills in is denied, since bash splits it at
 its blanks and a piece can be an option. `git tag $V` and `gh pr edit 5 --add-label $L` are denied; put the word in
-double quotes. A lone `$PR` given as the one issue or pull request needs no quotes, and neither does a word after `--`,
-or a number such as `$((n + 1))`. A word `xargs` adds to a call that posts is denied the same way, unless it's added
-one at a time, with `-n 1` or `-I`, as the issue or pull request, or after `--`. A name the script defines, such as a
-function called `echo`, isn't read as the command it's known as; a name that a heredoc's text only mentions isn't
-defined.
+double quotes. So is one among the options of a wrapper in front of it. A lone `$PR` given as the one issue or pull
+request needs no quotes, and neither does a number such as `$((n + 1))`, or a word after `--`, unless the option just
+before the `--` may take it as its value. A word `xargs` adds to a call that posts is denied the same way, unless it's
+added one at a time, with `-n 1` or `-I`, as the issue or pull request, or after `--`. Any `gh api` call is read as one
+that posts here, but for its endpoint (`gh api repos/$O/$R/pulls/$N`). A word that starts with `-` and whose option the
+shell fills in, as in `"--$X"`, is denied in quotes too: write the option out.
+A name the script defines, such as a function called `echo`, isn't read as the command it's known as; a name that a
+heredoc's text only mentions isn't defined.
 
 A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
 `gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
@@ -480,8 +485,10 @@ Its limits:
 - **Some syntax inside a string given to a command it doesn't read is read as plain text.**
 - **Some plain text is denied:** in double quotes, a `$` straight before `=`, `~` or `^` is read as zsh's expansion.
   Single quotes work.
-- **Long text is slow to read** when it's a word of a command the plugin doesn't read: about two seconds for 200 KB.
-- A `cd` that an `&&` or `||` before it may skip is read as one that runs.
+- **Arrays set in some forms aren't known as arrays.**
+- **Long text is slow to read** when it's a word of a command the plugin doesn't read, or has many parts the shell
+  fills in: about two seconds for 200 KB, and ten for 400 KB.
+- **Which commands of a list run isn't followed:** each is read as one that runs.
 
 ### The model check
 

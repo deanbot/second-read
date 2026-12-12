@@ -612,6 +612,34 @@ test("the hook refuses a post whose body file isn't a regular file, and checks o
   for (const file of ["clean.md", "to-clean"]) assert.equal(post(file).denied, false, file);
 });
 
+test("the hook reads a settings file only when it is a regular file", () => {
+  const at = join(scratch, "settings");
+  mkdirSync(join(at, "repo"), { recursive: true });
+  mkdirSync(join(at, "config"));
+  assert.equal(spawnSync("git", ["init", "-q", join(at, "repo")], { env }).status, 0);
+  for (const path of [join(at, "repo", ".second-read.toml"), join(at, "config", "config.toml")]) {
+    assert.equal(spawnSync("mkfifo", [path]).status, 0);
+  }
+  const call = bash(`gh pr comment 5 --body "${CLEAN}"`);
+  assert.match(hook({ ...call, cwd: join(at, "repo") }).reason, /\.second-read\.toml: it isn't a regular file/);
+  assert.match(hook(call, undefined, { SECOND_READ_CONFIG_DIR: join(at, "config") }).reason, /config\.toml: it isn't a regular file/);
+  assert.equal(spawnSync("mkfifo", [join(at, "transcript")]).status, 0);
+  assert.match(hook({ ...call, transcript_path: join(at, "transcript") }).reason, /it isn't a regular file/);
+});
+
+test("the hook refuses a relative body file after chdir, which only some shells have", () => {
+  const at = join(scratch, "chdir");
+  mkdirSync(join(at, "sub"), { recursive: true });
+  writeFileSync(join(at, "body.md"), LEAKY);
+  writeFileSync(join(at, "sub", "body.md"), CLEAN);
+  const post = (command: string) => hook({ ...bash(command), cwd: at });
+  for (const command of ["chdir sub; gh pr comment 5 -F body.md", "builtin chdir sub; gh pr comment 5 -F body.md"]) {
+    assert.ok(post(command).denied, command);
+  }
+  assert.equal(post(`chdir sub; gh pr comment 5 -F ${join(at, "sub", "body.md")}`).denied, false);
+  assert.match(post(`chdir sub; gh pr comment 5 -F ${join(at, "body.md")}`).reason, MASKED);
+});
+
 test("the hook names double quotes as the fix for a word bash can split", () => {
   assert.match(
     hook(bash("git commit -m M $X")).reason,

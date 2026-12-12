@@ -2,9 +2,10 @@
 // says whether the post carries what the user said in private. It runs `claude -p` with no tools, so it sends the
 // text only to the model provider the session already uses.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readRegular } from "./files.ts";
 
 // Set in the judge's own environment, so the plugin's hook never judges inside it.
 export const JUDGING = "SECOND_READ_JUDGING";
@@ -268,7 +269,7 @@ export function judgeRefusal(
   let transcript: string;
   try {
     if (typeof transcriptPath !== "string") throw new Error("the hook was given no transcript");
-    transcript = readFileSync(transcriptPath, "utf8");
+    transcript = readRegular(transcriptPath);
   } catch (e) {
     return failed(e instanceof Error ? e.message : String(e));
   }
