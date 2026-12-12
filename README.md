@@ -212,6 +212,9 @@ Some limits:
   `git remote set-url`, which keeps the old repository's branches.
 - `gh` logged in to a single host other than `github.com` takes that host by default, which isn't read: set
   `GH_HOST`, or write the host in `--repo`.
+- A remote or `--repo` with an SSH alias for its host, as in `git@work:<owner>/<repo>`, is read as on a host of that
+  name.
+- A GitHub tool's post is taken as going to its `owner` and `repo`, whatever its other arguments name.
 - The plugin's model check doesn't read these blocks, so it can still refuse a post that names a private project.
 
 ## The guards
@@ -233,7 +236,8 @@ second-read shim install     # writes a gh shim, and says which folder to put ah
   `SECOND_READ_ALLOWLIST_REVIEWED="<id>"`. An id covers only that change, so a later one is refused again.
   Which commits the remote already has comes from what git last saw on it: the old tip of each branch pushed, and the
   remote's tracking refs. Those refs are used only when every fetch and push URL of the remote names one repository
-  (the same host, owner and repository). Otherwise every commit the push sends is checked.
+  (the same host, owner and repository), and no other remote's name nests with its own, as `a` and
+  `a/b` do. Otherwise every commit the push sends is checked.
 - **The `gh` shim** checks `--title`, `--body`, `--body-file` and a body read from stdin, for `gh issue` and
   `gh pr` `create`, `edit` and `comment`, and `gh pr review`. It also checks the `--comment` that `close` and
   `reopen` leave, and the `--subject`, body and `--author-email` of `gh pr merge`'s merge commit. It checks a
@@ -367,22 +371,28 @@ A body can come from a heredoc (`--body "$(cat <<'EOF' … EOF)"`), a here-strin
 since the hook runs before it does. Posts inside `$(…)` and backticks are checked too. A body the shell fills in
 only when the command runs, such as `--body "$BODY"` or what `xargs` adds, can't be read beforehand, so the call is
 denied. So is a release asset given as a glob, such as `dist/*.tgz`, whose files may not be there yet. Put the text
-in the command, or in a file and pass its path, and name each asset.
+in the command, or in a file and pass its path, and name each asset. A body read from `-` or `/dev/stdin` is denied
+when the command's input isn't known, as inside `bash -c` or after `exec <`, and so is what `echo` or `printf` pipes in
+when its output also goes to a file or it's given an unquoted glob or brace expansion.
 
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
-`setsid`, `ionice`, `flock`, `script`, `chronic` and `watch`, by name or path, with a value joined on, after `=`, or
-as the next word. bash's `time` may also time a `{ … }` group or a `!` pipeline. A command `flock -c`, `script -c`
-or `watch` runs through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in
-front of it. A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
+`setsid`, `ionice`, `flock`, `script`, `chronic`, `watch` and zsh's `noglob`, `nocorrect` and `-`, by name or path,
+with a value joined on, after `=`, or as the next word. `busybox` and `toybox` are read past to the applet they name.
+bash's `time` may also time a `{ … }` group or a `!` pipeline. A command `flock -c`, `script -c` or `watch` runs
+through `sh -c` is read as that script, and the command `xargs` runs is read on past any wrapper in front of it. Each
+command `find` runs with `-exec`, `-execdir`, `-ok` or `-okdir` is read, with `{}` as text filled in when it runs, and
+so is the script `trap` is given, whose files can't be read beforehand, since it runs later.
+A command's name is matched in any case, so `GIT` is read as `git`. A command whose name the shell fills
 in, such as `$G` or `$(which git)`, is denied as one it can't read; a name whose last part is written out, such as
 `"$TOOLS"/git`, is read as that command. A command's name with an unquoted glob or brace expansion anywhere in it
 (`/bin/gi?`, `gi[t]`, `{git,x}`) is denied the same way, since the shell fills it in from the files it finds; so is
 a wrapper's own name or a `busybox` or `toybox` command's name written so, and a glob or brace expansion among a
 wrapper's options or words before its command (`sudo -u a* …`, `timeout 3* …`), in `git`'s or `gh`'s options or
 subcommand words (`git c?mmit`, `gh pr comment 1 --bod[y] …`), anywhere in a call that posts (`git commit -m M
-src/*.ts`), or, for a brace expansion, anywhere in a `git` or `gh` call (`gh pr comment 1 {--body,x}`). A glob among
-another call's operands, as in `git add src/*.ts`, is left alone. Quoted or escaped (`'gi?'`, `gi\?`), a word is read
+src/*.ts`), anywhere in a `gh` call (quote `'repos/<owner>/<repo>/pulls?state=open'`), or, for a brace expansion,
+anywhere in a `git` call. A glob among another `git` call's operands, as in `git add src/*.ts`, is left alone.
+Quoted or escaped (`'gi?'`, `gi\?`), a word is read
 as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array assignment, as in
 `files=(src/*.ts)`, aren't a command. A word with parentheses straight after its text, as in `/bin/gi(t)` or
 `@(git)`, is a pattern in zsh and in bash's `extglob`, so it's read as a glob too. The commands in each item of a
@@ -390,18 +400,21 @@ as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array 
 are read where they're written, and so are those of a `$(…)` inside `${…}`, `$((…))` or `((…))`. A `cd` in a
 function's body, a case item or a `{ … }` group holds to its end, and after it the folder counts as one that isn't
 known: a file named by a relative path there can't be read beforehand, so give its full path, and no repository's
-`.second-read.toml` applies to a post made there until a `cd` to a full path. A `cd` in a subshell or a `$(…)` leaves
+`.second-read.toml` applies to a post made there until a `cd` to a full path. The same goes after a `cd` to a folder the
+shell fills in (`cd "$X"`, `cd -`), in `eval`, in a pipe or before a `&`. A function's body runs in the folder it's
+called from, so a relative path in one can't be read beforehand either. A `cd` in a subshell or a `$(…)` leaves
 the folder after it as it was. What a pipe or a redirection gives a compound command, and what one gives the next
 command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it can't read;
 write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
 `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or with no `;` before its `do`, a
 command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob qualifiers (`*(e:…:)`), a `((…))`
-with a quote in it or whose closing parentheses aren't together, and a subshell, a substitution or a `${…}` that never
-closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the zsh forms above and
-two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a
-command's full path, is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is
-read as `<(…)`: its commands are read and its file's text isn't known, so a shell given one as its script is denied as
-one it can't find.
+with a quote in it or whose closing parentheses aren't together, bash's `${ command; }`, zsh's `${(e)name}`, a comment
+with a quote, a parenthesis, a `$` or a backslash inside an array's `(…)`, and a subshell, a substitution or a
+`${…}` that never closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the
+zsh forms above and two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`),
+which zsh replaces with a command's full path, is text the shell fills in, and as a command's name, as in `=git`,
+it's that command. `=(…)` is read as `<(…)`: its commands are read and its file's text isn't known, so a shell
+given one as its script is denied as one it can't find.
 A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
 `bash -c "echo $X"`, is denied the same way, since that part becomes script text; single-quote the script so the
 outer shell leaves it alone, or run its commands directly. A shell's options are read before its `-c` script, as in
@@ -422,6 +435,33 @@ command from a string, where the command starts isn't known, so the call is deni
 follows. The reason names the wrapper and option, and what to write instead: the command without the wrapper, a `cd`
 first in place of an option that changes folder, the option's value as `--name=value`, or for `env -S`, the command
 written out in full.
+
+A `git` or `gh` subcommand the shell fills in is denied too, as in `git $X`, `for s in status log; do git $s; done` or a
+function that runs `git "$@"`: write the subcommand out. So is a call that posts and is given all of a script's
+parameters or more than one element of an array, anywhere in a `${…}` (`gh pr comment 5 "${args[@]}"`), which can hold
+options: write the options out. zsh's flags (`${=name}`, `${(f)name}`) and bash's `${!name}` count as more than one. A
+lone variable or one element among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands
+for. A name the script defines, such as a function called `echo`, isn't read as the command it's known as; a name that a
+heredoc's text only mentions isn't defined.
+
+A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
+`gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
+script that calls one or that it can't read, since it may run that word: run the command by itself instead. Such a
+script is read as a command line is, so one whose own command isn't read is denied when it names `git`, as in
+`npx vitest -t "reads git output"`. So is one with a glob that can match such a name, as text that starts with `* `, or
+`f(x) returns 1`, does. Text that only reads as odd syntax or as a glob, and names nothing that could run, passes, as in
+`log "[info] (a) done"`. An `alias` for one of them is denied too. A relative path, as in
+`eslint src/git`, isn't such a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and
+`brew`, are left alone, and so is a package manager's install or uninstall (`npm install gh`), with no option
+before the verb but `-g`, `-y`, `-q` and their like. Where another command that doesn't run its arguments is denied,
+the fix is to add its name to that list. Others that mention a shell, such as `docker exec app bash`, are denied. So
+is a call of a function the script defines when an argument is `git` or starts with it, as in `log "git ok"`. A
+`trap`'s script with a part the shell fills in, as in `trap "rm -f $tmp" EXIT`, is denied; single-quote it. zsh's
+`emulate … -c` is denied as a script it can't find.
+
+What a program does by itself isn't read: code given to an interpreter (`node -e`, `python -c`, `perl -e`), `awk`'s
+`system()` and sed's `e`, and what a script file, `make` or `npm run` runs. A `cd` that an `&&` or `||`
+before it may skip is read as one that runs.
 
 ### The model check
 
@@ -520,7 +560,8 @@ If the hook itself fails or times out, the call is denied. A hook that can't run
 If `claude` isn't on the hook's `PATH`, or can't reach the model, the model check refuses every post, but no other
 call. Turn the model check off in `/config` until it can.
 
-Before Claude Code 2.1.295, the hook's `onFailure` setting is ignored, so a hook that crashes lets the call through.
+Before Claude Code 2.1.295, the hook's `onFailure` setting is ignored, so a hook that crashes or times out lets the
+call through.
 
 A setup script can tell whether the plugin is in place with `claude plugin list --json`, which lists it as
 `"id": "second-read@second-read"` with `"enabled": true`.

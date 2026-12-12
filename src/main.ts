@@ -750,6 +750,14 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `they post.\nNothing was posted; write the commands out another way, and try again.\n`
     );
   }
+  const runner = posts.find((p) => p.unreadRunner !== undefined)?.unreadRunner;
+  if (runner !== undefined) {
+    return (
+      `second-read: it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell, or hold ` +
+      `a script it can't read, so it can't tell which command runs or what it posts.\nNothing ` +
+      `was posted; run the command by itself, without ${runner}, and try again.\n`
+    );
+  }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;
   if (named !== undefined) {
     return (
@@ -760,7 +768,7 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   const word = posts.find((p) => p.unreadWord !== undefined)?.unreadWord;
   if (word !== undefined) {
     return (
-      `second-read: the word \`${word}\` is filled in by the shell only when it runs, from the files it finds, so it ` +
+      `second-read: the word \`${word}\` is filled in by the shell only when it runs, so it ` +
       `can't tell what the command does or posts.\nNothing was posted; write out what the word stands for, and try ` +
       `again.\n`
     );

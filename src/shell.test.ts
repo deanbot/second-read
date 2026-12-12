@@ -108,6 +108,7 @@ test("parseShell marks each word that is an unquoted glob or brace expansion, an
 
 test("parseShell reads an array assignment as one word, and keeps the commands of a substitution in it", () => {
   assert.deepEqual(parseShell(`files=(src/*.ts "a b")`), [{ words: ["files=(src/*.ts a b)"] }]);
+  assert.deepEqual(parseShell("files=(a # a note\n b)"), [{ words: ["files=(a b)"] }]);
   assert.deepEqual(words(`x+=(a*) y`), [["x+=(a*)", "y"]]);
   assert.deepEqual(words(`x=($(gh pr view 1) b); z`), [["gh", "pr", "view", "1"], [`x=(${UNKNOWN}$(gh pr view 1)${UNKNOWN_END} b)`], ["z"]]);
   // zsh's glob qualifiers nest inside, and the array ends at its own ), inside a subshell too.

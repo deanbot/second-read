@@ -133,6 +133,35 @@ test("the hook finds the git commit behind a wrapper and checks its message, how
   assert.doesNotMatch(masked, new RegExp(TERM));
 });
 
+test("the hook reads the commands find, trap, busybox and zsh's modifiers run, and refuses a command it doesn't read", () => {
+  for (const command of [
+    `noglob git commit -m "${LEAKY}"`,
+    `nocorrect git commit -m "${LEAKY}"`,
+    `- git commit -m "${LEAKY}"`,
+    `busybox env git commit -m "${LEAKY}"`,
+    `toybox timeout 3 git commit -m "${LEAKY}"`,
+    `sudo busybox env git commit -m "${LEAKY}"`,
+    ...["-exec", "-execdir", "-ok", "-okdir"].map((action) => `find . ${action} git commit -m "${LEAKY}" \\;`),
+    `trap 'git commit -m "${LEAKY}"' EXIT`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /1 finding in this commit message/, command);
+    assert.equal(hook(bash(command.replace(LEAKY, CLEAN))).denied, false, command);
+  }
+  for (const [command, runner] of [
+    ["parallel", "parallel"], ["sudo -u someone parallel", "parallel"], ["ssh example-host", "ssh"], ["fd -x", "fd"],
+    ["~/bin/parallel ~/bin/git status;", "~/bin/parallel"], ["su -c 'parallel git status';", "su"],
+  ] as const) {
+    const reason = hook(bash(`${command} git commit -m "${CLEAN}"`)).reason;
+    assert.ok(reason.includes(`it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell, or hold a script it can't read`), reason);
+    assert.ok(reason.includes(`Nothing was posted; run the command by itself, without ${runner}, and try again.`), reason);
+  }
+  const emulate = hook(bash(`emulate sh -c 'git commit -m "${CLEAN}"'`)).reason;
+  assert.match(emulate, /it can't find the script `emulate sh -c/);
+  for (const command of ["ssh example-host uptime", "npm install gh", `git commit -m "$(cat <<'EOF'\nUse cat() here. ${CLEAN}\nEOF\n)"`]) {
+    assert.equal(hook(bash(command)).denied, false, command);
+  }
+});
+
 test("the hook finds the git commit behind more wrappers, and names a command the shell fills in", () => {
   for (const command of [
     `timeout 30 git commit -m "${LEAKY}"`,
@@ -180,6 +209,12 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     [`gh pr comment 1 {--body,hi}`, "{--body,hi}"],
     [`gh api repos/o/r/issues {-XPOST,-fbody=hi}`, "{-XPOST,-fbody=hi}"],
     [`gh api {-XPOST,x} repos/o/r/issues`, "{-XPOST,x}"],
+    [`gh pr list --label bug*`, "bug*"],
+    [`g() { git "$@"; }; g commit -m "${CLEAN}"`, "$@"],
+    [`for s in status log; do git $s; done`, "$s"],
+    [`args=(--body "${CLEAN}"); gh pr comment 5 "\${args[@]}"`, "${args[@]}"],
+    [`args=(--body "${CLEAN}"); gh pr comment 5 \${=args}`, "${=args}"],
+    [`c() { git commit \${1+"$@"}; }; c -m "${CLEAN}"`, '${1+"$@"}'],
   ] as const) {
     const reason = hook(bash(command)).reason;
     assert.ok(reason.includes(`the word \`${word}\` is filled in by the shell only when it runs`), command);
@@ -407,6 +442,31 @@ test("the hook checks posts inside substitutions, and files the command writes f
   assert.match(hook(bash(rewrite)).reason, /private term/);
 });
 
+test("the hook refuses text from input, folders and files it can't know, and syntax it doesn't read", () => {
+  for (const command of [
+    "gh issue comment 1 -F -",
+    "git commit -F -",
+    "exec < notes.md; gh issue comment 1 -F -",
+    `echo "${CLEAN}" | bash -c 'gh issue comment 1 -F -'`,
+    `echo "${CLEAN}" > out.md | gh issue comment 1 -F -`,
+    "echo *.md | gh issue comment 1 -F -",
+    'cd "$X"; gh issue comment 1 -F notes.md',
+    "eval 'cd sub'; gh issue comment 1 -F notes.md",
+    "cd sub & gh issue comment 1 -F notes.md",
+    "cd sub | true; gh issue comment 1 -F notes.md",
+    "f() { gh issue comment 1 -F notes.md; }; f",
+  ]) {
+    const { denied, reason } = hook(bash(command));
+    assert.equal(denied, true, command);
+    assert.match(reason, /can't check what this command posts, since the shell fills part of it in/, command);
+  }
+  for (const command of [
+    `x=\${ git commit -m "${CLEAN}"; }`, "echo ${(e)x}", `a=(x # it's\n y); git commit -m "${CLEAN}"`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /it can't read the shell syntax at/, command);
+  }
+});
+
 test("the hook checks comments left by close and reopen, merge commit messages, and posts behind sudo", () => {
   assert.match(hook(bash(`gh issue close 3 --comment "${LEAKY}"`)).reason, /body of this comment/);
   assert.match(hook(bash(`gh pr reopen 5 -c "${LEAKY}"`)).reason, /body of this comment/);
@@ -419,7 +479,7 @@ test("the hook checks comments left by close and reopen, merge commit messages, 
 test("the hook checks gh release, gist, label and repo posts", () => {
   assert.match(hook(bash(`gh release create v1 --title "${LEAKY}"`)).reason, /title of this release/);
   assert.match(hook(bash(`gh release edit v1 -n "${LEAKY}"`)).reason, /notes of this release/);
-  assert.match(hook(bash(`gh gist create -d "${LEAKY}" --public`)).reason, /description of this gist/);
+  assert.match(hook(bash(`echo x | gh gist create -d "${LEAKY}" --public`)).reason, /description of this gist/);
   assert.match(hook(bash(`echo "${LEAKY}" | gh gist create -f notes.md`)).reason, /contents of this gist/);
   assert.match(hook(bash(`gh label create ${TERM} --color ff0000`)).reason, /name of this label/);
   assert.match(hook(bash(`gh label edit bug --description "${LEAKY}"`)).reason, /description of this label/);

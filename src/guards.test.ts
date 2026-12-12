@@ -1610,6 +1610,41 @@ test("a remote's tracking refs say what it already has only when all its URLs na
   assert.equal(checked(folders[0], [...folders]), true, "two folders");
 });
 
+test("a remote's tracking refs aren't used when another remote's name nests with its own", () => {
+  const server = fakeSsh();
+  const one = server.bare("example-org/one.git");
+  const two = server.bare("example-org/two.git");
+  // Whether a commit only the other remote has is checked when it's pushed to this one.
+  const checked = (remote: string, other: string, branch: string) => {
+    const dir = installed();
+    git(dir, "config", `remote.${remote}.url`, one);
+    git(dir, "config", `remote.${other}.url`, two);
+    run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", `Works with ${TERM}.`], dir);
+    git(dir, "update-ref", `refs/remotes/${other}/${branch}`, "HEAD");
+    assert.equal(run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", "Add a thing"], dir).status, 0);
+    const result = run("git", ["push", "-q", remote, "HEAD:refs/heads/b" + ++count], dir, "", server.env);
+    assert.equal(result.status === 0, !/private term/.test(result.stderr), result.stderr);
+    return result.status !== 0;
+  };
+  assert.equal(checked("a", "a/b", "main"), true);
+  assert.equal(checked("a/b", "a", "b/main"), true);
+  // A name that only starts the same is another prefix.
+  assert.equal(checked("a", "ab", "main"), true);
+});
+
+test("a remote's own tracking refs are used beside a remote whose name only starts the same", () => {
+  const server = fakeSsh();
+  const dir = installed();
+  git(dir, "config", "remote.a.url", server.bare("example-org/one.git"));
+  git(dir, "config", "remote.ab.url", server.bare("example-org/two.git"));
+  run("git", ["commit", "-q", "--allow-empty", "--no-verify", "-m", `Works with ${TERM}.`], dir);
+  git(dir, "update-ref", "refs/remotes/a/main", "HEAD");
+  for (const remote of ["a", "ab"]) {
+    const result = run("git", ["push", "-q", remote, "HEAD:refs/heads/b" + ++count], dir, "", server.env);
+    assert.equal(result.status === 0, remote === "a", result.stderr);
+  }
+});
+
 test("an allowlist change the tracking refs have is refused again only when the remote's URLs name more than one repository", () => {
   const server = fakeSsh();
   const one = server.bare("example-org/one.git");

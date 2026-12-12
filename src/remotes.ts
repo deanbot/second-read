@@ -48,10 +48,13 @@ export function pushTarget(
   env: NodeJS.ProcessEnv,
 ): { names: (string | undefined)[]; tracked: string | undefined } {
   try {
-    if (!remoteList(cwd, env).includes(remote)) return { names: [remoteName(url)], tracked: undefined };
+    const remotes = remoteList(cwd, env);
+    if (!remotes.includes(remote)) return { names: [remoteName(url)], tracked: undefined };
     const urls = [url, ...urlsOf(remote, cwd, env)];
     const places = new Set(urls.map((u) => remoteName(u) ?? u));
-    return { names: urls.map(remoteName), tracked: places.size === 1 ? remote : undefined };
+    // The refs of remotes a and a/b are under one prefix, so which of the two has them isn't known.
+    const nested = remotes.some((r) => r.startsWith(`${remote}/`) || remote.startsWith(`${r}/`));
+    return { names: urls.map(remoteName), tracked: places.size === 1 && !nested ? remote : undefined };
   } catch {
     return { names: [], tracked: undefined };
   }
