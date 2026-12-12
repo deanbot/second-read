@@ -39,7 +39,7 @@ test("bashPosts reads gh release, gist, label and repo posts as the shim does", 
     ["the contents of this gist, from sub/body.md", "From a file.\n"],
   ]);
   assert.deepEqual(texts(`echo "Piped." | gh gist create`), [["the contents of this gist", "Piped.\n"]]);
-  assert.deepEqual(texts(`gh gist create`), [["the contents of this gist", ""]]);
+  assert.ok(texts(`gh gist create`)[0]?.[1]?.includes(UNKNOWN));
   assert.ok(texts(`cat notes.md | gh gist create`)[0]?.[1]?.includes(UNKNOWN));
   assert.deepEqual(texts(`gh gist edit abc123 -f body.md sub/body.md`), [
     ["the contents of this gist, from sub/body.md", "From a file.\n"],
@@ -1400,4 +1400,73 @@ test("a name the script defines isn't read as the command it's known as", () => 
   }
   assert.equal(unreadRunner('rg() { :; }; rg git'), "rg");
   assert.deepEqual(texts("rg git"), []);
+});
+
+test("input the parser doesn't know, and output that goes to a file or comes from a pattern, is unknown text", () => {
+  const body = "gh issue comment 1 -F -";
+  for (const command of [
+    body,
+    "git commit -F -",
+    "gh issue comment 1 -F /dev/stdin",
+    "gh issue comment 1 -F /dev/fd/3 3< notes.md",
+    "gh issue comment 1 -F /dev/fd/3 3< notes.md <<< a",
+    `exec < notes.md; ${body}`,
+    `echo X | bash -c '${body}'`,
+    `echo X | eval '${body}'`,
+    `echo a > out.md | ${body}`,
+    `printf a >> out.md | ${body}`,
+    `cat <<< a > out.md | ${body}`,
+    'gh issue comment 1 -b "$(echo a > out.md)"',
+    `echo *.md | ${body}`,
+    `echo {a,b} | ${body}`,
+    `echo a?.md > out.md; gh issue comment 1 -F out.md`,
+  ]) {
+    assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
+  }
+  for (const command of [`echo a 2> err | ${body}`, "gh issue comment 1 -F /dev/stdin <<< a", "echo a > out.md; gh issue comment 1 -F out.md", `echo '*' | ${body}`]) {
+    assert.ok(/^[a*]\n$/.test(texts(command)[0]?.[1] ?? ""), command);
+  }
+});
+
+test("a substitution that runs a command in braces, zsh's e flag and an array's comment with a quote aren't read", () => {
+  const unread = (command: string) => bashPosts(command, repo, home).find((p) => p.unreadSyntax !== undefined);
+  for (const command of [
+    "x=${ git commit -m M; }", 'echo "${ git commit -m M; }"', "x=${| git commit -m M; }", "x=${\ngit commit -m M; }",
+    "echo ${(e)x}", "echo ${(Qe)x}", 'echo "${(e)x}"',
+    "a=(x # it's\n y); git commit -m M", "a=(x # (\n y); git commit -m M", "a=(x # 1)\n y); git commit -m M", 'a=(x # "\n y); git commit -m M',
+    "a=(x # `\n y); git commit -m M", "a=(# $(x)\n y); git commit -m M", "a=(# $x\n y); git commit -m M", "a=(# x\\\n y); git commit -m M",
+  ]) {
+    assert.ok(unread(command) !== undefined, command);
+  }
+  for (const command of ["echo ${x}", "echo ${(L)x}", "echo ${x:-e}", "a=(x # a note\n y)", "a=(x#'y' z)"]) {
+    assert.deepEqual(bashPosts(command, repo, home), [], command);
+  }
+  assert.deepEqual(texts("a=(x # a note\n y); git commit -m M"), [["this commit message", "M"]]);
+});
+
+test("after a cd that may not move the shell, and in a function's body, a relative file isn't known", () => {
+  const post = "gh issue comment 1 -F sub/body.md";
+  const full = `gh issue comment 1 -F ${join(repo, "sub", "body.md")}`;
+  for (const before of [
+    'cd "$X"; ', "cd -; ", "popd; ", "eval 'cd /other'; ", "eval 'eval \"cd /other\"'; ", ". /dev/stdin <<< 'cd /other'; ",
+    "cd /other & ", "cd /other | true; ", "cd /other |& true; ", "true | cd /other; ", "if true; then cd /other; fi & ",
+    "if true; then cd /other; fi | cat; ", "true | while read -r x; do cd /other; done; ",
+  ]) {
+    assert.ok(texts(before + post)[0]?.[1]?.includes(UNKNOWN), before);
+    // No repository's allowlist applies there, and a full path is still read.
+    const [found] = bashPosts(before + full, repo, home);
+    assert.deepEqual([found?.text, found?.unsure], ["From a file.\n", true], before);
+    assert.equal(texts(`${before}cd ${repo}; ${post}`)[0]?.[1], "From a file.\n", before);
+  }
+  for (const command of [
+    `f() { ${post}; }; cd /other; f`, `f() { { ${post}; }; }`, `f() { cd sub; gh issue comment 1 -F body.md; }`,
+    "f() { echo x > out.md; gh issue comment 1 -F out.md; }", "f() { echo x > out.md; }; gh issue comment 1 -F out.md",
+  ]) {
+    assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
+  }
+  for (const command of [`f() { ${full}; }`, `f() { cd ${repo}; ${post}; }`, `f() { :; }; ${post}`, `true && cd . && ${post} | cat`, `eval ':'; ${post}`, `true & ${post}`]) {
+    assert.deepEqual(texts(command)[0]?.[1], "From a file.\n", command);
+  }
+  // A post in a function's body still goes by the folder's own allowlist.
+  assert.equal(bashPosts("f() { gh issue comment 1 -b B; }", repo, home)[0]?.unsure, undefined);
 });

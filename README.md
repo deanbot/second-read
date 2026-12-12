@@ -212,6 +212,9 @@ Some limits:
   `git remote set-url`, which keeps the old repository's branches.
 - `gh` logged in to a single host other than `github.com` takes that host by default, which isn't read: set
   `GH_HOST`, or write the host in `--repo`.
+- A remote or `--repo` with an SSH alias for its host, as in `git@work:<owner>/<repo>`, is read as on a host of that
+  name.
+- A GitHub tool's post is taken as going to its `owner` and `repo`, whatever its other arguments name.
 - The plugin's model check doesn't read these blocks, so it can still refuse a post that names a private project.
 
 ## The guards
@@ -233,7 +236,8 @@ second-read shim install     # writes a gh shim, and says which folder to put ah
   `SECOND_READ_ALLOWLIST_REVIEWED="<id>"`. An id covers only that change, so a later one is refused again.
   Which commits the remote already has comes from what git last saw on it: the old tip of each branch pushed, and the
   remote's tracking refs. Those refs are used only when every fetch and push URL of the remote names one repository
-  (the same host, owner and repository). Otherwise every commit the push sends is checked.
+  (the same host, owner and repository), and no other remote's name nests with its own, as `a` and
+  `a/b` do. Otherwise every commit the push sends is checked.
 - **The `gh` shim** checks `--title`, `--body`, `--body-file` and a body read from stdin, for `gh issue` and
   `gh pr` `create`, `edit` and `comment`, and `gh pr review`. It also checks the `--comment` that `close` and
   `reopen` leave, and the `--subject`, body and `--author-email` of `gh pr merge`'s merge commit. It checks a
@@ -367,7 +371,9 @@ A body can come from a heredoc (`--body "$(cat <<'EOF' … EOF)"`), a here-strin
 since the hook runs before it does. Posts inside `$(…)` and backticks are checked too. A body the shell fills in
 only when the command runs, such as `--body "$BODY"` or what `xargs` adds, can't be read beforehand, so the call is
 denied. So is a release asset given as a glob, such as `dist/*.tgz`, whose files may not be there yet. Put the text
-in the command, or in a file and pass its path, and name each asset.
+in the command, or in a file and pass its path, and name each asset. A body read from `-` or `/dev/stdin` is denied
+when the command's input isn't known, as inside `bash -c` or after `exec <`, and so is what `echo` or `printf` pipes in
+when its output also goes to a file or it's given an unquoted glob or brace expansion.
 
 A wrapper's options are read as its own documentation gives them: `env` (GNU and BSD), `sudo`, `xargs`, `time`
 (bash's `time -p` included), `exec`, `command`, `nohup`, `nice`, `timeout`, `stdbuf`, `caffeinate`, `doas`,
@@ -394,16 +400,19 @@ as written; `[`, `[[` and a lone `{` aren't patterns, and the words of an array 
 are read where they're written, and so are those of a `$(…)` inside `${…}`, `$((…))` or `((…))`. A `cd` in a
 function's body, a case item or a `{ … }` group holds to its end, and after it the folder counts as one that isn't
 known: a file named by a relative path there can't be read beforehand, so give its full path, and no repository's
-`.second-read.toml` applies to a post made there until a `cd` to a full path. A `cd` in a subshell or a `$(…)` leaves
+`.second-read.toml` applies to a post made there until a `cd` to a full path. The same goes after a `cd` to a folder the
+shell fills in (`cd "$X"`, `cd -`), in `eval`, in a pipe or before a `&`. A function's body runs in the folder it's
+called from, so a relative path in one can't be read beforehand either. A `cd` in a subshell or a `$(…)` leaves
 the folder after it as it was. What a pipe or a redirection gives a compound command, and what one gives the next
 command or a file, is text that can't be read beforehand. A form it doesn't read is denied as syntax it can't read;
 write the commands out another way. Those are a `case` it can't read to its end, `coproc`, zsh's
 `repeat`, `foreach` and `always`, a `for` or `select` with its words in parentheses or with no `;` before its `do`, a
 command straight after a `[[ … ]]` test or a `for ((…))`, zsh's `e` and `+` glob qualifiers (`*(e:…:)`), a `((…))`
-with a quote in it or whose closing parentheses aren't together, and a subshell, a substitution or a `${…}` that never
-closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the zsh forms above and
-two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`), which zsh replaces with a
-command's full path, is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is
+with a quote in it or whose closing parentheses aren't together, bash's `${ command; }`, zsh's `${(e)name}`, a comment
+with a quote, a parenthesis, a `$` or a backslash inside an array's `(…)`, and a subshell, a substitution or a
+`${…}` that never closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the
+zsh forms above and two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`),
+which zsh replaces with a command's full path, is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is
 read as `<(…)`: its commands are read and its file's text isn't known, so a shell given one as its script is denied as
 one it can't find.
 A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
@@ -441,7 +450,8 @@ that mention a shell, such as `docker exec app bash`, are denied. zsh's `emulate
 find.
 
 What a program does by itself isn't read: code given to an interpreter (`node -e`, `python -c`, `perl -e`), `awk`'s
-`system()` and sed's `e`, and what a script file, `make` or `npm run` runs.
+`system()` and sed's `e`, and what a script file, `make` or `npm run` runs. A `cd` that an `&&` or `||`
+before it may skip is read as one that runs.
 
 ### The model check
 

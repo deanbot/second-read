@@ -50,7 +50,7 @@ export interface Post {
 
 // The texts each command in a Bash tool call would post, read against the folder each one runs in.
 export function bashPosts(command: string, cwd: string, home: string): Post[] {
-  const state: State = { steered: false, defined: new Set(), arrays: new Set() };
+  const state: State = { steered: false, defined: new Set(), arrays: new Set(), moves: 0 };
   const posts = scriptPosts(command, cwd, home, { texts: new Map() }, state);
   // The hook reads the repository's remotes before the command runs, so a command that could point git elsewhere
   // or change its remotes first has every message checked now.
@@ -83,6 +83,8 @@ interface State {
   defined: Set<string>;
   // The variables it sets to an array.
   arrays: Set<string>;
+  // How many times it changed folder.
+  moves: number;
 }
 
 // An assignment to a variable git reads, or to one that names the startup file bash, sh, ksh or zsh runs first.
@@ -106,6 +108,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     while (!folders.has(from)) from = from?.parent;
     return folders.get(from)!;
   };
+  // Whether a command is in a function's body, which runs in the folder its call is made from, before any cd of its
+  // own.
+  const called = (block: Block | undefined) => {
+    for (let b = block; b !== undefined && !folders.has(b); b = b.parent) if (b.body) return true;
+    return false;
+  };
   let bodies = false;
   const commands = parseShell(script, state.defined);
   for (const [, name] of script.matchAll(/\b(\w{1,100})\+?=\(/g)) state.arrays.add(name!);
@@ -113,11 +121,13 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const command = commands[n]!;
     const { block } = command;
     const { dir, sure } = folderOf(block);
-    const files: Written = { ...written, unsure: !sure };
+    const files: Written = { ...written, unsure: !sure || called(block) };
     // A function's body runs in the folder its call is made from.
     if (around(block, (b) => b.body)) bodies = true;
     const moves = (folder?: string, absolute = false) => {
-      if (folder !== undefined) folders.set(block, { dir: folder, sure: sure || absolute });
+      state.moves++;
+      const known = folder !== undefined && ((sure && !called(block)) || absolute);
+      folders.set(block, { dir: folder ?? dir, sure: known });
       if (folder === undefined || bodies) state.steered = true;
       for (let b = block; b !== undefined && !b.isolated; ) {
         let outer = b.parent;
@@ -150,7 +160,9 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     const shell = shellOf(name, args);
     if (name === "cd" || name === "pushd") {
       const target = args.find((a) => !a.startsWith("-") || a === "-");
-      if (target === undefined) moves(home, true);
+      // In a pipe or before a &, whether it moves the folder of what follows isn't known.
+      if (command.apart) moves();
+      else if (target === undefined) moves(home, true);
       else if (target !== "-" && !target.includes(UNKNOWN)) {
         const to = target.replace(/^~(?=\/|$)/, home);
         moves(resolve(dir, to), isAbsolute(to));
@@ -164,10 +176,15 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       const expands = !!command.expands;
       posts.push(...shellPosts(called, shell.options, shell.args, stdin, expands, dir, home, files, state));
     } else if (name === "source" || name === ".") {
+      const before = state.moves;
       posts.push(...sourcePosts(words[0]!, args, stdin, !!command.expands, dir, home, files, state));
+      if (state.moves > before) moves();
     } else if (name === "eval") {
       const script = args.join(" ");
+      const before = state.moves;
       posts.push(...innerPosts(script, `eval ${shown(script)}`, dir, home, files, state));
+      // A cd in it moves the shell itself.
+      if (state.moves > before) moves();
     } else if (name === "trap") {
       posts.push(...trapPosts(args, dir, home, files, state));
     } else if (name === "emulate") {
@@ -215,7 +232,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     for (const { file, append } of writes) {
       if (file.includes(UNKNOWN)) continue;
       const path = resolve(dir, file);
-      const known = printed !== undefined && !append && (sure || isAbsolute(file));
+      const known = printed !== undefined && !append && (!files.unsure || isAbsolute(file));
       const by = words.join(" ") || "a compound command";
       written.texts.set(path, known ? printed : unknown(`what ${by} writes to ${file}`));
     }
@@ -962,7 +979,8 @@ function longName(given: string, options: Options): string | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-// A file's text, or stdin's for "-". A name the shell fills in is kept as the text, so it's refused unread.
+// A file's text, or stdin's for "-" or a path that names it. A name the shell fills in is kept as the text, so it's
+// refused unread, and input the parser doesn't know is unknown text.
 function reader(stdin: Stdin | undefined, dir: string, written: Written): (file: string) => string {
   const load = (file: string) => {
     if (file.includes(UNKNOWN)) return file;
@@ -972,8 +990,10 @@ function reader(stdin: Stdin | undefined, dir: string, written: Written): (file:
     return written.texts.get(path) ?? readFileSync(path, "utf8");
   };
   return (file) => {
-    if (file !== "-") return load(file);
-    if (stdin === undefined) return "";
+    const named = file.includes(UNKNOWN) ? undefined : inputPath(file, dir);
+    if (named === "other") return unknown(file);
+    if (file !== "-" && named === undefined) return load(file);
+    if (stdin === undefined) return unknown("the command's input");
     return "text" in stdin ? stdin.text : load(stdin.file);
   };
 }

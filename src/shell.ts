@@ -22,6 +22,9 @@ export interface SimpleCommand {
   expands?: true;
   // For each word, whether the shell reads it as a glob or a brace expansion (see pattern), when any word is one.
   patterns?: Pattern[];
+  // Whether it's in a pipe or before a &, itself or with a compound command around it, where a cd may not move the
+  // folder of what follows.
+  apart?: true;
   // The innermost compound command around it that keeps a folder of its own (see Block).
   block?: Block | undefined;
   // On a last command with no words: shell syntax the parser doesn't read, as written, such as a reserved word where
@@ -39,6 +42,8 @@ export interface Block {
   isolated?: boolean;
   // A function's body, which runs when it's called, with the folder and the input it has then.
   body?: boolean;
+  // Whether it's in a pipe or before a &.
+  apart?: boolean;
   // Whether it takes input from a pipe or a redirection, which its commands share in a way that isn't known.
   input?: boolean;
 }
@@ -59,7 +64,8 @@ export type Pattern = false | "glob" | "brace";
 export function parseShell(source: string, defined = new Set<string>()): SimpleCommand[] {
   for (const name of definedNames(source)) defined.add(name);
   const parser = new Parser(source, defined);
-  const commands = parser.list("end").map(({ words, stdin, writes, expands, patterns, block }): SimpleCommand => {
+  const commands = parser.list("end").map((draft): SimpleCommand => {
+    const { words, stdin, writes, expands, patterns, block } = draft;
     let scope = block;
     while (scope !== undefined && !scope.scoped) scope = scope.parent;
     const shared = around(block, (b) => b.input || b.body);
@@ -70,6 +76,7 @@ export function parseShell(source: string, defined = new Set<string>()): SimpleC
       ...(writes ? { writes } : {}),
       ...(expands ? { expands } : {}),
       ...(patterns.some(Boolean) ? { patterns } : {}),
+      ...(draft.apart || around(block, (b) => b.apart) ? { apart: true } : {}),
       ...(scope ? { block: scope } : {}),
     };
   });
@@ -120,8 +127,8 @@ function definedNames(source: string): string[] {
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
 // printf with a plain format.
 export function output(command: SimpleCommand, defined: Set<string>): string | undefined {
-  // A glob with a group, as in x(a|b), prints the files it finds.
-  if (command.patterns?.some(Boolean) && command.words.some((w) => w.includes("("))) return undefined;
+  // A glob prints the files it finds, and a brace expansion the words it becomes.
+  if (command.patterns?.some(Boolean)) return undefined;
   const [written, ...args] = command.words;
   const name = written === undefined ? undefined : (equalsName(written) ?? written);
   if (name !== undefined && defined.has(name)) return undefined;
@@ -184,6 +191,8 @@ interface Draft {
   patterns: Pattern[];
   // The command whose output it reads, or "compound" for a compound command's, which isn't known.
   pipedFrom?: Draft | "compound" | undefined;
+  // Whether it's in a pipe or before a &.
+  apart?: true;
   block?: Block | undefined;
   // The compound command that ended where this command would start, as in { … } > file.
   ended?: Block | undefined;
@@ -270,6 +279,11 @@ class Parser {
     return child;
   }
 
+  // The text a command gives the pipe or the substitution it's in, which isn't known when a file gets its output.
+  private prints(command: Draft): string | undefined {
+    return command.writes ? undefined : output(command, this.defined);
+  }
+
   // Commands up to where `end` says.
   list(end: ListEnd): Draft[] {
     const s = this.s;
@@ -286,7 +300,7 @@ class Parser {
     // The block of a compound command that starts here, which takes the input of the pipe it's in.
     const start = (scoped: boolean, isolated = false): Block => {
       const input = current.pipedFrom !== undefined;
-      const block: Block = { parent: this.block, scoped: scoped || header, body: header, input, isolated };
+      const block: Block = { parent: this.block, scoped: scoped || header, body: header, input, isolated, apart: input };
       header = false;
       current.pipedFrom = undefined;
       return block;
@@ -409,7 +423,9 @@ class Parser {
       } else if (c === ";" || c === "&" || c === "|") {
         const op = /^(;;&|;;|;&|;\||&&|\|\||\|&|[;&|])/.exec(s.slice(this.i, this.i + 3))![0];
         this.i += op.length;
+        const command = current;
         const ended = finish();
+        if (op === "|" || op === "|&" || op === "&") (ended ?? command).apart = true;
         if (inCase && [";;&", ";;", ";&", ";|"].includes(op)) break;
         if (op === "|" || op === "|&") current.pipedFrom = ended ? "compound" : out[out.length - 1];
       } else {
@@ -460,8 +476,10 @@ class Parser {
     this.block = outer;
     for (const draft of out) {
       const from = draft.pipedFrom;
-      if (from === undefined || draft.stdin) continue;
-      const known = from === "compound" ? undefined : output(from, this.defined);
+      if (from === undefined) continue;
+      draft.apart = true;
+      if (draft.stdin) continue;
+      const known = from === "compound" ? undefined : this.prints(from);
       const source = from === "compound" ? "a compound command" : from.words.join(" ");
       draft.stdin = { text: known ?? unknown(`the output of ${source}`) };
     }
@@ -535,6 +553,8 @@ class Parser {
     const s = this.s;
     const start = this.i;
     this.i += 2;
+    // bash 5.3's ${ command; } and ${| command; }, and zsh's (e) flag, which expands the value as the shell's own text.
+    if (/^(?:[\s|]|\([^)]*e)/.test(s.slice(this.i))) this.unread.push(brief(s.slice(start)));
     // Whether it removes or replaces a pattern, whose '…' quotes inside "…" too.
     const removes = /^(\w*|[@*#?$!-])(\[[^\]]*\])?[#%/]/.test(s.slice(this.i));
     // The plain { in it, which zsh pairs with a } and bash doesn't.
@@ -799,6 +819,11 @@ class Parser {
         break;
       } else if ((c === "<" || c === ">" || c === "=") && s[this.i + 1] === "(") {
         items.push(this.processSubstitution());
+      } else if (c === "#") {
+        // A comment, which isn't read when it has a character that would be more than text outside one.
+        const comment = /^[^\n]*/.exec(s.slice(this.i))![0];
+        if (/['"`()$\\]/.test(comment)) this.unread.push(brief(comment));
+        this.i += comment.length;
       } else if (c === "(" || c === ")") {
         depth += c === "(" ? 1 : -1;
         items.push(c);
@@ -859,7 +884,7 @@ class Parser {
       const inner = this.inner(() => this.list(")"), block);
       this.closes(start, ")");
       // What a command inside a compound one prints isn't known to be all the substitution gives.
-      const text = inner.length === 1 && inner[0]!.block === block ? output(inner[0]!, this.defined) : undefined;
+      const text = inner.length === 1 && inner[0]!.block === block ? this.prints(inner[0]!) : undefined;
       return text === undefined ? unknown(s.slice(start, this.i)) : text.replace(/\n+$/, "");
     }
     if (next === "{") {

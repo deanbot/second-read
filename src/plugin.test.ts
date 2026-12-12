@@ -437,6 +437,31 @@ test("the hook checks posts inside substitutions, and files the command writes f
   assert.match(hook(bash(rewrite)).reason, /private term/);
 });
 
+test("the hook refuses text from input, folders and files it can't know, and syntax it doesn't read", () => {
+  for (const command of [
+    "gh issue comment 1 -F -",
+    "git commit -F -",
+    "exec < notes.md; gh issue comment 1 -F -",
+    `echo "${CLEAN}" | bash -c 'gh issue comment 1 -F -'`,
+    `echo "${CLEAN}" > out.md | gh issue comment 1 -F -`,
+    "echo *.md | gh issue comment 1 -F -",
+    'cd "$X"; gh issue comment 1 -F notes.md',
+    "eval 'cd sub'; gh issue comment 1 -F notes.md",
+    "cd sub & gh issue comment 1 -F notes.md",
+    "cd sub | true; gh issue comment 1 -F notes.md",
+    "f() { gh issue comment 1 -F notes.md; }; f",
+  ]) {
+    const { denied, reason } = hook(bash(command));
+    assert.equal(denied, true, command);
+    assert.match(reason, /can't check what this command posts, since the shell fills part of it in/, command);
+  }
+  for (const command of [
+    `x=\${ git commit -m "${CLEAN}"; }`, "echo ${(e)x}", `a=(x # it's\n y); git commit -m "${CLEAN}"`,
+  ]) {
+    assert.match(hook(bash(command)).reason, /it can't read the shell syntax at/, command);
+  }
+});
+
 test("the hook checks comments left by close and reopen, merge commit messages, and posts behind sudo", () => {
   assert.match(hook(bash(`gh issue close 3 --comment "${LEAKY}"`)).reason, /body of this comment/);
   assert.match(hook(bash(`gh pr reopen 5 -c "${LEAKY}"`)).reason, /body of this comment/);
@@ -449,7 +474,7 @@ test("the hook checks comments left by close and reopen, merge commit messages, 
 test("the hook checks gh release, gist, label and repo posts", () => {
   assert.match(hook(bash(`gh release create v1 --title "${LEAKY}"`)).reason, /title of this release/);
   assert.match(hook(bash(`gh release edit v1 -n "${LEAKY}"`)).reason, /notes of this release/);
-  assert.match(hook(bash(`gh gist create -d "${LEAKY}" --public`)).reason, /description of this gist/);
+  assert.match(hook(bash(`echo x | gh gist create -d "${LEAKY}" --public`)).reason, /description of this gist/);
   assert.match(hook(bash(`echo "${LEAKY}" | gh gist create -f notes.md`)).reason, /contents of this gist/);
   assert.match(hook(bash(`gh label create ${TERM} --color ff0000`)).reason, /name of this label/);
   assert.match(hook(bash(`gh label edit bug --description "${LEAKY}"`)).reason, /description of this label/);
