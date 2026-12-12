@@ -438,16 +438,23 @@ written out in full.
 
 A `git` or `gh` subcommand the shell fills in is denied too, as in `git $X`, `for s in status log; do git $s; done` or a
 function that runs `git "$@"`: write the subcommand out. So is a call that posts and is given all of a script's
-parameters or all of an array (`gh pr comment 5 "${args[@]}"`), which can hold options: write the options out. A lone
-variable among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands for. A name the
-script defines, such as a function called `echo`, isn't read as the command it's known as.
+parameters or more than one element of an array, anywhere in a `${…}` (`gh pr comment 5 "${args[@]}"`), which can hold
+options: write the options out. zsh's flags (`${=name}`, `${(f)name}`) and bash's `${!name}` count as more than one. A
+lone variable or one element among the operands, as in `gh pr comment "$PR" --body …`, is read as the operand it stands
+for. A name the script defines, such as a function called `echo`, isn't read as the command it's known as; a name that a
+heredoc's text only mentions isn't defined.
 
 A command it doesn't read, such as `parallel`, `su -c`, `ssh` or `fd -x`, is denied when one of its words is `git`,
-`gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, or is a script that runs one, since it may run that word: run the
-command by itself instead. An `alias` for one of them is denied too. A relative path, as in `eslint src/git`, isn't such
-a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and `brew`, are left alone. Others
-that mention a shell, such as `docker exec app bash`, are denied. zsh's `emulate … -c` is denied as a script it can't
-find.
+`gh`, `sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`, by name or full path (one under `~` or `"$HOME"` too), or is a
+script that calls one or that it can't read, since it may run that word: run the command by itself instead. Such a
+script is read as a command line is, so one whose own command isn't read is denied when it names `git`, as in
+`npx vitest -t "reads git output"`. An `alias` for one of them is denied too. A relative path, as in
+`eslint src/git`, isn't such a word. Commands known not to run their arguments, such as `echo`, `grep`, `which` and
+`brew`, are left alone, and so is a package manager's install or uninstall (`npm install gh`). Where another command
+that doesn't run its arguments is denied, the fix is to add its name to that list. Others that mention a shell, such as
+`docker exec app bash`, are denied. So is a call of a function the script defines when an argument is `git` or starts
+with it, as in `log "git ok"`. A `trap`'s script with a part the shell fills in, as in `trap "rm -f $tmp" EXIT`, is
+denied; single-quote it. zsh's `emulate … -c` is denied as a script it can't find.
 
 What a program does by itself isn't read: code given to an interpreter (`node -e`, `python -c`, `perl -e`), `awk`'s
 `system()` and sed's `e`, and what a script file, `make` or `npm run` runs. A `cd` that an `&&` or `||`

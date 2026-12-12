@@ -149,14 +149,17 @@ test("the hook reads the commands find, trap, busybox and zsh's modifiers run, a
   }
   for (const [command, runner] of [
     ["parallel", "parallel"], ["sudo -u someone parallel", "parallel"], ["ssh example-host", "ssh"], ["fd -x", "fd"],
+    ["~/bin/parallel ~/bin/git status;", "~/bin/parallel"], ["su -c 'parallel git status';", "su"],
   ] as const) {
     const reason = hook(bash(`${command} git commit -m "${CLEAN}"`)).reason;
-    assert.ok(reason.includes(`it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell`), reason);
+    assert.ok(reason.includes(`it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell, or hold a script it can't read`), reason);
     assert.ok(reason.includes(`Nothing was posted; run the command by itself, without ${runner}, and try again.`), reason);
   }
   const emulate = hook(bash(`emulate sh -c 'git commit -m "${CLEAN}"'`)).reason;
   assert.match(emulate, /it can't find the script `emulate sh -c/);
-  assert.equal(hook(bash("ssh example-host uptime")).denied, false);
+  for (const command of ["ssh example-host uptime", "npm install gh", `git commit -m "$(cat <<'EOF'\nUse cat() here. ${CLEAN}\nEOF\n)"`]) {
+    assert.equal(hook(bash(command)).denied, false, command);
+  }
 });
 
 test("the hook finds the git commit behind more wrappers, and names a command the shell fills in", () => {
@@ -210,6 +213,8 @@ test("the hook finds the git commit behind more wrappers, and names a command th
     [`g() { git "$@"; }; g commit -m "${CLEAN}"`, "$@"],
     [`for s in status log; do git $s; done`, "$s"],
     [`args=(--body "${CLEAN}"); gh pr comment 5 "\${args[@]}"`, "${args[@]}"],
+    [`args=(--body "${CLEAN}"); gh pr comment 5 \${=args}`, "${=args}"],
+    [`c() { git commit \${1+"$@"}; }; c -m "${CLEAN}"`, '${1+"$@"}'],
   ] as const) {
     const reason = hook(bash(command)).reason;
     assert.ok(reason.includes(`the word \`${word}\` is filled in by the shell only when it runs`), command);

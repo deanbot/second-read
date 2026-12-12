@@ -62,9 +62,24 @@ export type Pattern = false | "glob" | "brace";
 // of a case statement's items and of a function's body are read where they're written, as commands of their own.
 // `defined` holds the names the text around it defines, and gets those this text does (see definedNames).
 export function parseShell(source: string, defined = new Set<string>()): SimpleCommand[] {
-  for (const name of definedNames(source)) defined.add(name);
-  const parser = new Parser(source, defined);
-  const commands = parser.list("end").map((draft): SimpleCommand => {
+  let names = new Set([...defined, ...definedNames(source)]);
+  let parser = new Parser(source, names);
+  let drafts = parser.list("end");
+  // A heredoc's body is text, unless the shell itself runs it: what defines a name there is read with that script.
+  const bodies = parser.bodies;
+  if (bodies.length > 0 && !drafts.some((d) => runsText(d.words))) {
+    let rest = "";
+    let at = 0;
+    for (const [start, end] of bodies) {
+      rest += source.slice(at, start) + "\n";
+      at = end;
+    }
+    names = new Set([...defined, ...definedNames(rest + source.slice(at))]);
+    parser = new Parser(source, names);
+    drafts = parser.list("end");
+  }
+  for (const name of names) defined.add(name);
+  const commands = drafts.map((draft): SimpleCommand => {
     const { words, stdin, writes, expands, patterns, block } = draft;
     let scope = block;
     while (scope !== undefined && !scope.scoped) scope = scope.parent;
@@ -122,6 +137,17 @@ function definedNames(source: string): string[] {
   );
   const aliases = /\balias\b/.test(plain) ? plain.matchAll(/([^\s=]{1,100})=/g) : [];
   return [...functions, ...aliases].map((m) => (m[1] ?? m[2])!);
+}
+
+// Words that may come before . as a command: zsh's and bash's modifiers.
+const MODIFIERS = new Set(["builtin", "command", "noglob", "nocorrect", "time"]);
+
+// Whether a command may run text in the shell itself, where a name it defines holds for the rest of the script: eval,
+// source or . with any words around it, or an alias, which may stand for one.
+function runsText(words: string[]): boolean {
+  if (words.some((w) => ["eval", "source", "alias"].includes(equalsName(w) ?? w))) return true;
+  const dot = words.indexOf(".");
+  return dot >= 0 && words.slice(0, dot).every((w) => MODIFIERS.has(w) || /^-|^\w+\+?=/.test(w));
 }
 
 // The text a command prints, when it's one that only prints what it's given: cat or tee of its stdin, echo, or
@@ -262,6 +288,8 @@ class Parser {
   private block: Block | undefined;
   // Syntax the parser doesn't read, as written, shared with the parsers of the text inside this one.
   unread: string[] = [];
+  // Where each heredoc's body that's only text is, when no part of it is a command the shell fills it in with.
+  bodies: [start: number, end: number][] = [];
 
   // The names defined in the text or around it.
   private readonly defined: Set<string>;
@@ -696,6 +724,7 @@ class Parser {
     const s = this.s;
     for (const heredoc of this.pending) {
       const lines: string[] = [];
+      const start = this.i;
       while (this.i < s.length) {
         const end = s.indexOf("\n", this.i);
         const stop = end < 0 ? s.length : end;
@@ -707,6 +736,7 @@ class Parser {
       }
       const body = lines.join("");
       let text = body;
+      if (heredoc.quoted || !/\$[({]|`/.test(body)) this.bodies.push([start, Math.min(this.i, s.length)]);
       if (!heredoc.quoted) {
         const expanded = this.child(body);
         text = expanded.doubleQuoted(true);
@@ -890,6 +920,12 @@ class Parser {
     if (next === "{") {
       this.expansion(quoted);
       return unknown(s.slice(start, this.i));
+    }
+    // zsh's flags before a name with no braces, as in $=name, which bash prints as written.
+    const flagged = /^\$[=~^]+(?:[A-Za-z_]\w*|[0-9@*])/.exec(s.slice(this.i, this.i + 200))?.[0];
+    if (flagged !== undefined) {
+      this.i += flagged.length;
+      return unknown(flagged);
     }
     if (/[A-Za-z_]/.test(next)) {
       this.i++;

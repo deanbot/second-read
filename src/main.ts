@@ -753,9 +753,9 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   const runner = posts.find((p) => p.unreadRunner !== undefined)?.unreadRunner;
   if (runner !== undefined) {
     return (
-      `second-read: it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell, so it can't tell ` +
-      `which command runs or what it posts.\nNothing was posted; run the command by itself, without ${runner}, and ` +
-      `try again.\n`
+      `second-read: it doesn't read what \`${runner}\` runs, and its words name git, gh or a shell, or hold ` +
+      `a script it can't read, so it can't tell which command runs or what it posts.\nNothing ` +
+      `was posted; run the command by itself, without ${runner}, and try again.\n`
     );
   }
   const named = posts.find((p) => p.unreadName !== undefined)?.unreadName;

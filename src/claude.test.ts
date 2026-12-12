@@ -1184,7 +1184,7 @@ type git
 man git
 brew install gh
 echo "run git status"
-printf "%s\n" git
+printf "%s" git
 test -f package.json
 [ -d .git ]
 [[ -n "$CI" ]]
@@ -1220,7 +1220,35 @@ gh repo view
 gh auth status
 gh api repos/example-org/example/pulls/12
 gh api 'repos/example-org/example/pulls?state=open'
-`.trim().split("\n").concat('echo "${BRANCH:-$(git branch --show-current)}"');
+gh api repos/{owner}/{repo}/pulls/12/comments
+cd src && git status
+cd src && npm test
+CI=1 npm test
+GH_PAGER= gh pr view 12
+NODE_ENV=test node --test
+cat > notes.txt <<'EOF'\nSee git commit and cat().\nEOF\n
+echo "$(git rev-parse HEAD)"
+version=$(jq -r .version package.json)
+for f in src/*.ts; do wc -l "$f"; done
+while read -r line; do echo "$line"; done < names.txt
+npx vitest -t "reads the output"
+docker build -t "example:$(git rev-parse --short HEAD)" .
+npm install gh
+npm i -g gh
+yarn add git
+pnpm remove gh
+pip install git
+pip3 uninstall gh
+dnf install git
+yum install git
+apk add git
+cargo install gh
+gem install git
+shellcheck -s bash x.sh
+shfmt -ln bash
+killall git
+lsof -c git
+`.trim().split("\n").map((line) => line.replaceAll("\\n", "\n")).concat('echo "${BRANCH:-$(git branch --show-current)}"');
 
 test("everyday commands pass, alone and in a loop, a function, a case item and a pipe", () => {
   for (const command of EVERYDAY) {
@@ -1263,12 +1291,41 @@ test("a command the parser doesn't read is refused when its words name git, gh o
     ["xargs -I{} ssh example-host git commit {}", "ssh"],
     ["f() { parallel git commit; }", "parallel"],
     ["bash -c 'parallel git commit'", "parallel"],
+    ["hash git", "hash"],
+    ["./npm install git", "./npm"],
+    ["rg() { :; }; su -c 'rg git'", "su"],
+    ["npm exec git commit", "npm"],
+    ["npm --prefix install exec git commit", "npm"],
+    ['npm() { :; }; npm install git', "npm"],
+    ['log() { echo "$1"; }; log "git ok"', "log"],
+    ["parallel ~/bin/git commit -m M", "parallel"],
+    ['parallel "$HOME"/bin/git commit -m M', "parallel"],
+    ["su -c '~/bin/git commit -m M'", "su"],
+    ["su -c '\"$HOME\"/bin/git commit -m M'", "su"],
+    ["alias g=~/bin/git", "alias"],
+    ['alias g="$HOME"/bin/git', "alias"],
+    ["./echo ~/bin/git", "./echo"],
+    ["~/bin/echo git", "~/bin/echo"],
   ] as const) {
     assert.equal(unreadRunner(command), name, command);
   }
+  // A script among the words is read as a command line is: what calls git, gh or a shell there, or can't be read.
+  for (const script of [
+    "parallel git commit -m M", 'eval "git commit -m M"', "find . -exec git commit -m M {} +", 'trap "git commit -m M" EXIT',
+    "emulate sh -c true", "busybox sh -c true", "tcsh -c true", "coproc git status", "repeat 1 git status", "coproc gi\"t\" status", "coproc $G status", "coproc eval x", "coproc tcsh x", "sudo --odd true",
+    "env -S true", "$G commit", "gi? commit", "/usr/bin/[g]it commit", "{git,x} commit", "GI* commit", "ls; b*h x", "echo $(git commit -m M)", "f() { git commit -m M; }", "git status",
+    'eval "$X"', "(git status)", "case x in x) git status;; esac", "x=$(echo hi", "bash x.sh", "gh pr view 1", 'true; ((gi"t" status) )', "gh pr comment 1 -F /missing/body.md",
+  ]) {
+    const quoted = `'${script.replaceAll("'", "'\\''")}'`;
+    for (const form of [`su -c ${quoted}`, `su --command=${quoted}`, `su -c${quoted}`]) assert.equal(unreadRunner(form), "su", form);
+    assert.equal(unreadRunner(`alias g=${quoted}`), "alias", script);
+  }
+  for (const command of ['su -c "eval $X"', `su -c "$X"'$G commit'`, `su -c "$X"'* commit'`]) assert.equal(unreadRunner(command), "su", command);
   for (const command of [
-    "parallel echo ::: a", "ssh example-host 'echo git'", "mytool src/git", "mytool ./sh", "mytool 'fix the git hook'",
-    "mytool rc es nu", "alias ll='ls -la'", "mytool --tool=git",
+    "parallel echo ::: a", "ssh example-host 'echo git'", "mytool src/git", "mytool ./sh", "mytool 'fix the hook'",
+    "mytool rc es nu", "alias ll='ls -la'", "mytool --tool=git", 'mytool "$(git log -1)"', 'mytool "$X is done"', "mytool 'cat notes.md'",
+    "alias ..='cd ..'", 'mytool "renders (a) list"', "mytool \"insert into t values ('a')\"", 'mytool "select count(*) from t"',
+    "mytool 'items[*].{a:b, c:d}'", 'mytool --format="{{.Names}} {{.Image}}"', 'mytool "$X"', 'mytool "a$X b"',
   ]) {
     assert.deepEqual(bashPosts(command, repo, home), [], command);
   }
@@ -1359,6 +1416,12 @@ test("a git or gh word the shell fills in is refused where it can change the com
     ["args+=(--body M); gh pr comment 5 ${args}", "${args}"],
     ["args=(--body M); gh pr comment 5 ${(@)args}", "${(@)args}"],
     ["args=(--body M); eval 'gh pr comment 5 $args'", "$args"],
+    ...[
+      '${1+"$@"}', '${1:+"$@"}', "$argv", "${argv}", "${=a}", "${^a}", "${~a}", "$=a", "$=x", "$^a", "$~a", "$==a", "${a[1,2]}", "${x:-$a}",
+      '${x:-"${a[@]}"}', "${(f)x}", "${a[@]:1}", "${@:1}", "${!x}", "${a[(R)-*]}", "${a[${b[1]},2]}",
+    ].flatMap((list): [string, string][] => [
+      [`a=(-m M); git commit ${list}`, list], [`a=(--body M); gh pr comment 5 ${list}`, list],
+    ]),
   ] as const) {
     assert.equal(word(command), filled, command);
   }
@@ -1372,7 +1435,8 @@ test("a git or gh word the shell fills in is refused where it can change the com
   // A lone variable among a post's operands is the operand, and an array's one element or its length is one word.
   for (const command of [
     'gh pr comment "$PR" --body M', "gh pr comment $1 --body M", 'ids=(1 2); gh pr comment "${ids[0]}" --body M',
-    'ids=(1 2); gh pr comment "${#ids[@]}" --body M',
+    'ids=(1 2); gh pr comment "${#ids[@]}" --body M', 'ids=(1 2); gh pr comment "${ids[$i]}" --body M',
+    'ids=(1 2); gh pr comment "${ids[-1]}" --body M', 'gh pr comment "${PR:-5}" --body M', 'gh pr comment "$(pr "$@")" --body M',
   ]) {
     assert.deepEqual(texts(command), [["the body of this comment", "M"]], command);
   }
@@ -1399,6 +1463,30 @@ test("a name the script defines isn't read as the command it's known as", () => 
     assert.ok(texts(command)[0]?.[1]?.includes(UNKNOWN), command);
   }
   assert.equal(unreadRunner('rg() { :; }; rg git'), "rg");
+  // A heredoc's body is text, so a name it mentions isn't defined, unless the shell itself runs it.
+  for (const prose of ["Use cat() here", "The function cat reads"]) {
+    for (const end of ["'EOF'", "EOF"]) {
+      const commit = `git commit -m "$(cat <<${end}\n${prose}\nEOF\n)"`;
+      for (const command of [commit, `git add . && ${commit}`]) {
+        assert.deepEqual(texts(command), [["this commit message", prose]], command);
+      }
+    }
+  }
+  assert.deepEqual(texts(`git commit -m "$(cat <<'EOF'\nUse cat() in $(this)\nEOF\n)"`), [["this commit message", "Use cat() in $(this)"]]);
+  for (const command of [
+    `bash <<'EOF'\necho() { :; }\necho x | ${body}\nEOF`,
+    `bash <<'EOF'\n:\nEOF\necho() { :; }; echo x | ${body}`,
+    `echo() { :; }; cat <<'EOF'\n:\nEOF\necho x | ${body}`,
+    `cat <<EOF\n$(echo() { :; }; echo x | ${body})\nEOF`,
+    ...[".", "source", "builtin .", "command -p .", "X=1 .", "X=1 command source", "=source"].map((run) =>
+      `${run} /dev/stdin <<'EOF'\necho() { :; }\nEOF\necho x | ${body}`),
+    `eval "$(cat <<'EOF'\necho() { :; }\nEOF\n)"; echo x | ${body}`,
+    `echo() { :; }; eval "cat <<'EOF'\n:\nEOF\necho x | ${body}"`,
+    `alias e=eval; e "$(cat <<'EOF'\necho() { :; }\nEOF\n)"; echo x | ${body}`,
+  ]) {
+    assert.ok(texts(command).some(([, text]) => text?.includes(UNKNOWN)), command);
+    assert.ok(!texts(command).some(([, text]) => text === "x\n"), command);
+  }
   assert.deepEqual(texts("rg git"), []);
 });
 
