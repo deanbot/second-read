@@ -287,6 +287,9 @@ test("a shortened long option of git commit or git tag is read as the one option
     ["git commit -m M -- --zzz", [[commit, "M"]]],
     ["git commit --mess=M --amen -- $F", [[commit, "M"]]],
     ["git -c commit.gpgsign=false commit --mess M", [[commit, "M"]]],
+    ["git commit --no-no-verify --no-no-post --mess M", [[commit, "M"]]],
+    ["git tag v1 --with HEAD -m M", [[tag, "M"]]],
+    ["git tag v1 --without --zzz -m M", [[tag, "M"]]],
   ] as const) {
     assert.deepEqual(texts(command), expected, command);
   }
@@ -300,9 +303,33 @@ test("a shortened long option of git commit or git tag is read as the one option
     const posts = bashPosts(command, repo, home);
     assert.deepEqual(posts.map((p) => p.unreadOption), [option], command);
   }
+  // A word the shell fills in is named as it's written.
+  assert.equal(bashPosts("git commit --mess=$X", repo, home)[0]?.unreadWord, "--mess=$X");
   // gh takes only full names, and another git command's options aren't read.
   assert.deepEqual(texts("gh pr comment 5 --bod B --body M"), [["the body of this comment", "M"]]);
   assert.deepEqual(texts("git log --on"), []);
+});
+
+test("a -C value that equals a later word isn't read as that word", () => {
+  const commit = "this commit message", tag = "this tag message";
+  for (const [command, expected] of [
+    ["git -C commit --no-pager commit -m M", [[commit, "M"]]],
+    ["git -C commit --no-pager commit --mess M", [[commit, "M"]]],
+    ["git -C tag --git-dir=x tag v1 -m M", [[tag, "M"]]],
+    ["git -C tag -C -- tag v1 --mess M", [[tag, "M"]]],
+  ] as const) {
+    assert.deepEqual(texts(command), expected, command);
+  }
+});
+
+test("the value of --attr-source and --shallow-file before the command is read past", () => {
+  for (const command of [
+    "git --attr-source HEAD commit -m M",
+    "git --attr-source=HEAD commit -m M",
+    "git --shallow-file F commit -m M",
+  ]) {
+    assert.deepEqual(texts(command), [["this commit message", "M"]], command);
+  }
 });
 
 test("a word after -- is read in a tag's call too", () => {

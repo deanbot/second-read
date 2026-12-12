@@ -233,7 +233,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (name === "git") {
       const word = gitPattern(args, argPatterns) ?? filledIn(name, args, state.arrays);
       const full = writtenOut(args);
-      const filled = word === undefined ? filledWord(name, full.args, argPatterns, false, out.split) : undefined;
+      const filled = word === undefined ? filledWord(name, args, argPatterns, false, out.split) : undefined;
       if (word !== undefined) posts.push(unreadWord(word, dir));
       else if (filled !== undefined) posts.push({ ...unreadWord(filled.word, dir), quotable: filled.quotable });
       else if (full.unread !== undefined) posts.push(unreadOption(full.unread, dir));
@@ -1333,7 +1333,7 @@ function writtenOut(args: string[]): { args: string[]; unread?: string } {
   const names = longOptionsOf(options);
   const out = [...args];
   let unread: string | undefined;
-  for (let i = args.indexOf(gitCommand(args)!) + 1; i < args.length; i++) {
+  for (let i = gitCommandAt(args) + 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") break;
     if (!arg.startsWith("--")) {
@@ -1365,7 +1365,7 @@ function takesNext(arg: string, options: MessageOptions): boolean {
 }
 
 function gitOptions(args: string[]): MessageOptions | undefined {
-  const command = gitCommand(args);
+  const command = args[gitCommandAt(args)];
   return command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
 }
 
@@ -1376,9 +1376,9 @@ const COMMIT: MessageOptions = {
   flags: "aeinopqsvz",
   switches: [
     "--ahead-behind", "--all", "--allow-empty", "--allow-empty-message", "--amend", "--branch", "--dry-run", "--edit",
-    "--end-of-options", "--gpg-sign", "--help", "--include", "--interactive", "--long", "--no-post-rewrite",
-    "--no-verify", "--null", "--only", "--patch", "--pathspec-file-nul", "--porcelain", "--quiet", "--reset-author",
-    "--short", "--signoff", "--status", "--untracked-files", "--verbose",
+    "--end-of-options", "--gpg-sign", "--help", "--include", "--interactive", "--long", "--no-no-post-rewrite",
+    "--no-no-verify", "--no-post-rewrite", "--no-verify", "--null", "--only", "--patch", "--pathspec-file-nul",
+    "--porcelain", "--quiet", "--reset-author", "--short", "--signoff", "--status", "--untracked-files", "--verbose",
   ],
   long: {
     "--message": "message",
@@ -1417,13 +1417,17 @@ const TAG: MessageOptions = {
     "--format": "value",
     "--contains": "value",
     "--no-contains": "value",
+    "--with": "value",
+    "--without": "value",
     "--merged": "value",
     "--no-merged": "value",
     "--points-at": "value",
   },
 };
 
-const GIT_VALUE_OPTIONS = new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
+const GIT_VALUE_OPTIONS = new Set([
+  "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source", "--shallow-file",
+]);
 
 // The messages git commit and git tag are given. A push is the pre-push hook's to check, since only git knows
 // what it sends.
@@ -1554,7 +1558,8 @@ function filledWord(
       ? (flag: string) => GH_API_VALUE_FLAGS.has(flag)
       : name === "gh" ? ghValueFlags(args) : undefined;
   if (takes === undefined) return undefined;
-  const end = args.findIndex((arg, k) => arg === "--" && !mayTakeNext(args[k - 1] ?? "", takes, git));
+  const full = git === undefined ? args : writtenOut(args).args;
+  const end = args.findIndex((arg, k) => arg === "--" && !mayTakeNext(full[k - 1] ?? "", takes, git));
   const options = end < 0 ? args : args.slice(0, end);
   const named = options.find((arg) => hiddenOption(arg, takes));
   if (named !== undefined) return { word: named, quotable: false };
@@ -1608,11 +1613,11 @@ function apiEndpoint(args: string[]): number {
   return -1;
 }
 
-// git's subcommand, past its own options.
-function gitCommand(args: string[]): string | undefined {
+// Where git's subcommand is among its words, past its own options.
+function gitCommandAt(args: string[]): number {
   let i = 0;
   while (args[i]?.startsWith("-")) i += args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
-  return args[i];
+  return i;
 }
 
 // Each -m is a paragraph of the one message.
