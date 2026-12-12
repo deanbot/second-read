@@ -1,7 +1,8 @@
 // Feeds the Claude Code plugin's hook made-up tool calls, as Claude Code would, and reads what it decides.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -51,6 +52,7 @@ function hook(call: string | object, command = [process.execPath, cli, "claude-h
     input,
     encoding: "utf8",
     env: { ...env, ...extra },
+    timeout: 60_000,
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr);
@@ -458,7 +460,7 @@ test("the hook refuses text from input, folders and files it can't know, and syn
   ]) {
     const { denied, reason } = hook(bash(command));
     assert.equal(denied, true, command);
-    assert.match(reason, /can't check what this command posts, since the shell fills part of it in/, command);
+    assert.match(reason, /can't check what this command posts, since part of it isn't known before it runs/, command);
   }
   for (const command of [
     `x=\${ git commit -m "${CLEAN}"; }`, "echo ${(e)x}", `a=(x # it's\n y); git commit -m "${CLEAN}"`,
@@ -583,10 +585,85 @@ test("the hook checks the files a gist uploads in full, even exempt ones", () =>
   assert.match(hook(bash(`gh gist edit abc123 --add src/cache.test.ts`)).reason, /home path/);
 });
 
+test("the hook refuses a post whose body file isn't a regular file, and checks one through a link", async () => {
+  const at = join(scratch, "kinds");
+  mkdirSync(at);
+  assert.equal(spawnSync("mkfifo", [join(at, "pipe")]).status, 0);
+  symlinkSync(join(at, "pipe"), join(at, "to-pipe"));
+  writeFileSync(join(at, "closed"), CLEAN, { mode: 0o000 });
+  writeFileSync(join(at, "leaky.md"), LEAKY);
+  writeFileSync(join(at, "clean.md"), CLEAN);
+  symlinkSync(join(at, "leaky.md"), join(at, "to-leaky"));
+  symlinkSync(join(at, "clean.md"), join(at, "to-clean"));
+  const post = (file: string) => hook({ ...bash(`gh pr comment 5 --body-file ${file}`), cwd: at });
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(join(at, "socket"), done));
+  try {
+    for (const file of [
+      "pipe", "to-pipe", "/dev/null", "/dev/zero", "socket", ".", "missing.md", ...(process.getuid?.() === 0 ? [] : ["closed"]),
+    ]) {
+      const { reason } = post(file);
+      assert.ok(reason.includes(`: ${file}, which isn't a regular file it can open\nNothing was posted; write the text out`), reason);
+    }
+  } finally {
+    server.close();
+  }
+  for (const file of ["leaky.md", "to-leaky"]) assert.match(post(file).reason, MASKED, file);
+  for (const file of ["clean.md", "to-clean"]) assert.equal(post(file).denied, false, file);
+});
+
+test("the hook reads a settings file only when it is a regular file", () => {
+  const at = join(scratch, "settings");
+  mkdirSync(join(at, "repo"), { recursive: true });
+  mkdirSync(join(at, "config"));
+  assert.equal(spawnSync("git", ["init", "-q", join(at, "repo")], { env }).status, 0);
+  for (const path of [join(at, "repo", ".second-read.toml"), join(at, "config", "config.toml")]) {
+    assert.equal(spawnSync("mkfifo", [path]).status, 0);
+  }
+  const call = bash(`gh pr comment 5 --body "${CLEAN}"`);
+  assert.match(hook({ ...call, cwd: join(at, "repo") }).reason, /\.second-read\.toml: it isn't a regular file/);
+  assert.match(hook(call, undefined, { SECOND_READ_CONFIG_DIR: join(at, "config") }).reason, /config\.toml: it isn't a regular file/);
+  assert.equal(spawnSync("mkfifo", [join(at, "transcript")]).status, 0);
+  assert.match(hook({ ...call, transcript_path: join(at, "transcript") }).reason, /it isn't a regular file/);
+});
+
+test("the hook refuses a relative body file after chdir, which only some shells have", () => {
+  const at = join(scratch, "chdir");
+  mkdirSync(join(at, "sub"), { recursive: true });
+  writeFileSync(join(at, "body.md"), LEAKY);
+  writeFileSync(join(at, "sub", "body.md"), CLEAN);
+  const post = (command: string) => hook({ ...bash(command), cwd: at });
+  for (const command of ["chdir sub; gh pr comment 5 -F body.md", "builtin chdir sub; gh pr comment 5 -F body.md"]) {
+    assert.ok(post(command).denied, command);
+  }
+  assert.equal(post(`chdir sub; gh pr comment 5 -F ${join(at, "sub", "body.md")}`).denied, false);
+  assert.match(post(`chdir sub; gh pr comment 5 -F ${join(at, "body.md")}`).reason, MASKED);
+});
+
+test("the hook reads a heredoc whose lines are joined to the end the shell gives it", () => {
+  const post = (body: string) => hook(bash(`gh pr comment 5 -F - <<-EF\n${body}\n\tEF`));
+  assert.match(post(`\tE\\\n\tF\n\t${LEAKY}`).reason, MASKED);
+  assert.equal(post(`\tE\\\n\tF\n\t${CLEAN}`).denied, false);
+  // A line continuation inside the operator.
+  assert.ok(hook(bash(`cat <<\\\n-E\n\ta\n\tE\ngit commit -m "${LEAKY}"`)).denied);
+});
+
+test("the hook refuses a gh api field whose key the shell fills in", () => {
+  assert.match(hook(bash('gh api repos/o/r/issues -f "$F"')).reason, /a field of gh api repos\/o\/r\/issues: \$F/);
+});
+
+test("the hook names double quotes as the fix for a word bash can split", () => {
+  assert.match(
+    hook(bash("git commit -m M $X")).reason,
+    /the word `\$X` is filled in[^]*Nothing was posted; put it in double quotes, or write out what the word stands for/,
+  );
+  assert.match(hook(bash("xargs git commit -m M")).reason, /`the arguments xargs adds`[^]*Nothing was posted; write out/);
+});
+
 test("the hook refuses a post it can't read, or whose check fails", () => {
   assert.match(hook(bash(`gh pr comment 5 --body "$BODY"`)).reason, /can't check what this command posts[^]*\$BODY/);
   assert.match(hook(bash(`xargs gh pr comment 5 --body < notes.txt`)).reason, /the arguments xargs adds/);
-  assert.match(hook(bash(`gh pr comment 5 --body-file missing.md`)).reason, /the check failed/);
+  assert.match(hook(bash(`gh pr comment 5 --body-file missing.md`)).reason, /missing\.md, which isn't a regular file it can open\nNothing was posted; write the text out/);
   assert.match(hook("not json").reason, /the check failed/);
 });
 

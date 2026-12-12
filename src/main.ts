@@ -765,11 +765,13 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
       `which command runs or what it posts.\nNothing was posted; write the command's name out, and try again.\n`
     );
   }
-  const word = posts.find((p) => p.unreadWord !== undefined)?.unreadWord;
-  if (word !== undefined) {
+  const filled = posts.find((p) => p.unreadWord !== undefined);
+  if (filled !== undefined) {
+    const { unreadWord: word, quotable } = filled;
+    const fix = quotable ? "put it in double quotes, or write out" : "write out";
     return (
       `second-read: the word \`${word}\` is filled in by the shell only when it runs, so it ` +
-      `can't tell what the command does or posts.\nNothing was posted; write out what the word stands for, and try ` +
+      `can't tell what the command does or posts.\nNothing was posted; ${fix} what the word stands for, and try ` +
       `again.\n`
     );
   }
@@ -790,9 +792,10 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
   if (unread.length > 0) {
     const rows = unread.map((p) => `  ${p.where}: ${firstUnknown(p.text)}\n`);
     return (
-      `second-read: can't check what this command posts, since the shell fills part of it in only when it runs.\n` +
+      `second-read: can't check what this command posts, since part of it isn't known before it runs.\n` +
       rows.join("") +
-      `Nothing was posted; write the text out in the command, or in a file passed by its path, and try again.\n`
+      `Nothing was posted; write the text out in the command, or in a regular file passed by its path, ` +
+      `and try again.\n`
     );
   }
   const rules = new Map<string, ReturnType<typeof loadRules>>();

@@ -254,6 +254,8 @@ export interface GhPost {
   assets: string[];
   // Stdin is read only when it's piped in, never from a terminal.
   stdinIfPiped?: boolean;
+  // The one issue or pull request it's given, as written.
+  item?: string;
   // Where it goes, unless that's a gist, a repository of its own, or unclear.
   to?: Destination;
 }
@@ -272,8 +274,8 @@ function ghDestination([group = "", action = ""]: string[], repos: string[], arg
   return named.length > 0 ? { repos: named } : { from: "gh" };
 }
 
-// The text a posting gh command sends, or undefined for any other command, which passes straight through.
-export function parseGh(args: string[]): GhPost | undefined {
+// A gh command's first two words, and how it posts if it does.
+function postingOf(args: string[]): { words: string[]; posting: Posting | undefined } {
   // The command words come first, with only -R and its value among them.
   const words: string[] = [];
   for (let i = 0; i < args.length && words.length < 2; i++) {
@@ -282,7 +284,21 @@ export function parseGh(args: string[]): GhPost | undefined {
     if (arg === "-R" || arg === "--repo") i++;
     else if (!arg.startsWith("-")) words.push(arg);
   }
-  const posting = POSTS[words[0] ?? ""]?.[words[1] ?? ""];
+  return { words, posting: POSTS[words[0] ?? ""]?.[words[1] ?? ""] };
+}
+
+const valueFlags = (posting: Posting) => (flag: string) =>
+  flag in posting.flags || posting.valued.includes(flag) || flag === "-R" || flag === "--repo";
+
+// Which flags of a posting gh command take a value, or undefined for any other command.
+export function ghValueFlags(args: string[]): ((flag: string) => boolean) | undefined {
+  const { posting } = postingOf(args);
+  return posting && valueFlags(posting);
+}
+
+// The text a posting gh command sends, or undefined for any other command, which passes straight through.
+export function parseGh(args: string[]): GhPost | undefined {
+  const { words, posting } = postingOf(args);
   if (posting === undefined) return undefined;
   const post: GhPost = {
     kind: posting.kind,
@@ -299,8 +315,7 @@ export function parseGh(args: string[]): GhPost | undefined {
     labels: [],
     assets: [],
   };
-  const takesValue = (flag: string) =>
-    flag in posting.flags || posting.valued.includes(flag) || flag === "-R" || flag === "--repo";
+  const takesValue = valueFlags(posting);
   // The arguments, the command words first.
   const positional: string[] = [];
   const repos: string[] = [];
@@ -338,7 +353,11 @@ export function parseGh(args: string[]): GhPost | undefined {
     else post[field].push(value);
   }
   posting.args?.(post, positional.slice(2));
-  const to = ghDestination(words, repos, positional.slice(2));
+  const given = positional.slice(2);
+  if (given.length === 1 && ["issue", "pr"].includes(words[0]!) && !["create", "new"].includes(words[1]!)) {
+    post.item = given[0]!;
+  }
+  const to = ghDestination(words, repos, given);
   if (to !== undefined) post.to = to;
   return post;
 }

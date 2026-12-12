@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { isBlanketEmail, isBlanketPath, type Rules } from "./checks.ts";
+import { readRegular } from "./files.ts";
 import { escapeRegExp, fold, termPattern } from "./normalize.ts";
 import { parseToml, type TomlDocument } from "./toml.ts";
 
@@ -422,7 +423,7 @@ function parseText(source: string, path: string): TomlDocument {
 
 function readText(path: string): string {
   try {
-    return readFileSync(path, "utf8");
+    return readRegular(path);
   } catch (e) {
     throw new ConfigError(`can't read ${path}: ${(e as Error).message}`);
   }

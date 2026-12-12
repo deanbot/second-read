@@ -36,6 +36,7 @@ test("parseGh reads the title, body and body files of a posting command", () => 
     emails: [],
     labels: [],
     assets: [],
+    item: "5",
     to: { from: "gh" },
   });
 });
@@ -87,6 +88,7 @@ test("parseGh reads a merge commit's subject and body", () => {
     emails: [],
     labels: [],
     assets: [],
+    item: "5",
     to: { from: "gh" },
   });
   assert.deepEqual(

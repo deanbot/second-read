@@ -1,13 +1,14 @@
 // What a Claude Code tool call would post: the text of gh and git commands run through Bash, and the text of a
 // GitHub tool from an MCP server.
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
-import { parseGh, POSTING_GROUPS, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
+import { readRegular, TOO_LARGE } from "./files.ts";
+import { ghValueFlags, parseGh, POSTING_GROUPS, postNames, type PostText, postTexts, shortFlag } from "./gh.ts";
 import { type Destination, isHostless } from "./remotes.ts";
 import {
-  around, type Block, equalsName, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN, UNKNOWN_END,
-  unknown,
+  around, type Block, equalsName, isGlob, LEADING_KEYWORDS, output, parseShell, type Pattern, type Stdin, UNKNOWN,
+  UNKNOWN_END, unknown,
 } from "./shell.ts";
 
 export interface Post {
@@ -36,6 +37,8 @@ export interface Post {
   unreadName?: string;
   // For a git or gh call with a word that the shell fills in from a glob or brace expansion, that word as written.
   unreadWord?: string;
+  // Whether double quotes around that word make it one the parser reads.
+  quotable?: boolean;
   // For shell syntax the parser doesn't read, such as a case statement it can't read to its end, that text as written.
   unreadSyntax?: string;
   // For a script sh -c or eval runs that the shell fills in, the command as written.
@@ -119,11 +122,11 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
   let bodies = false;
   const commands = parseShell(script, state.defined);
   for (const [, name] of script.matchAll(/\b(\w{1,100})\+?=\(/g)) state.arrays.add(name!);
+  for (const { words } of commands) for (const name of arraysRead(words)) state.arrays.add(name);
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n]!;
     const { block } = command;
     const { dir, sure } = folderOf(block);
-    const files: Written = { ...written, unsure: !sure || called(block) };
     // A function's body runs in the folder its call is made from.
     if (around(block, (b) => b.body)) bodies = true;
     const moves = (folder?: string, absolute = false) => {
@@ -144,8 +147,12 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       posts.push({ where: "this command", kind: "commit", text: unknown(syntax), cwd: dir, unreadSyntax: syntax });
       continue;
     }
-    const out = { patterns: [] as Pattern[] };
-    const words = unwrap(command.words, () => (state.steered = true), command.patterns, out);
+    const out: Unwrapped = { patterns: [] };
+    // Whether a wrapper runs it in another folder.
+    let elsewhere = false;
+    const moved = () => (state.steered = elsewhere = true);
+    const words = unwrap(command.words, moved, command.patterns, out);
+    const files: Written = { ...written, unsure: !sure || called(block) || elsewhere };
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     // Beside args, whether each is a glob or a brace expansion.
@@ -172,7 +179,8 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       }
       // The folder the rest runs in isn't known, so neither is the repository a message goes to.
       else moves();
-    } else if (name === "popd") {
+    } else if (name === "popd" || name === "chdir") {
+      // chdir is zsh's: bash stays in the folder it's in.
       moves();
     } else if (shell !== undefined) {
       const called = shell.args === args ? words[0]! : `${words[0]} ${words[1]}`;
@@ -199,7 +207,7 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
       commands.splice(n + 1, 0, ...found.map(({ at, words, moved }) => {
         if (moved) state.steered = true;
         const inner: Block = { parent: block, scoped: true, isolated: true };
-        if (moved) folders.set(inner, { dir, sure: false });
+        if (moved || elsewhere) folders.set(inner, { dir, sure: false });
         return { ...command, words, patterns: argPatterns.slice(at), block: inner, writes: [] };
       }));
     } else if (words[0] === UNREAD_POSTER) {
@@ -214,13 +222,17 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     } else if (words[0] === UNREAD_NAME) {
       posts.push(unreadName(words[1]!, dir));
     } else if (name === "gh") {
-      const found = ghPosts(args, stdin, dir, files).map((post) => (sure ? post : { ...post, unsure: true }));
+      const found = ghPosts(args, stdin, dir, files).map((post) => (sure && !elsewhere ? post : { ...post, unsure: true }));
       // A glob among any of gh's words can match a file whose name reads as an option.
-      const word = args.find((_, k) => argPatterns[k]) ?? filledIn(name, args, state.arrays);
-      posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
+      const word = args.find((_, k) => isGlob(argPatterns[k])) ?? filledIn(name, args, state.arrays);
+      const filled = word === undefined ? filledWord(name, args, argPatterns, found.length > 0, out.split) : undefined;
+      if (filled !== undefined) posts.push({ ...unreadWord(filled.word, dir), quotable: filled.quotable });
+      else posts.push(...(word === undefined ? found : [unreadWord(word, dir)]));
     } else if (name === "git") {
       const word = gitPattern(args, argPatterns) ?? filledIn(name, args, state.arrays);
-      posts.push(...(word === undefined ? gitPosts(args, stdin, dir, files, state) : [unreadWord(word, dir)]));
+      const filled = word === undefined ? filledWord(name, args, argPatterns, false, out.split) : undefined;
+      if (filled !== undefined) posts.push({ ...unreadWord(filled.word, dir), quotable: filled.quotable });
+      else posts.push(...(word === undefined ? gitPosts(args, stdin, dir, files, state) : [unreadWord(word, dir)]));
     } else if (runsUnread(words, dir, home, state)) {
       const form = shown(words[0]!);
       const text = unknown(`what ${form} runs`);
@@ -241,6 +253,15 @@ function scriptPosts(script: string, cwd: string, home: string, written: Written
     }
   }
   return posts;
+}
+
+// The names a command may give an array: zsh's and ksh's set -A, read with -a or -A, and bash's mapfile.
+function arraysRead(words: string[]): string[] {
+  const at = words.findIndex((w) => ["set", "read", "mapfile", "readarray"].includes(w));
+  const args = words.slice(at + 1);
+  if (at < 0 || (words[at] === "set" && !/^[-+]A/.test(args[0] ?? ""))) return [];
+  if (words[at] === "read" && !args.some((a) => /^-\w*[aA]/.test(a))) return [];
+  return args.map((a) => a.replace(/^[-+]\w*?[aA]/, "")).filter((a) => /^\w+$/.test(a));
 }
 
 // Commands that don't run their arguments, so a name among them is only text. Code given to an interpreter such as
@@ -884,30 +905,36 @@ const WRAPPERS: Record<string, Options> = {
   watch: WATCH,
 };
 
+interface Unwrapped {
+  patterns: Pattern[];
+  split?: string;
+}
+
 // The command itself, past variable assignments and commands that run the one after them. A wrapper's option it
 // doesn't know leaves where the command starts unknown, so the command is returned as one it can't read. `moved` is
 // called for an option, as the wrapper reads it, that runs the command in another folder or root: env -C, sudo -D,
 // sudo -R, and sudo -i's login shell, which starts in the target's home. `patterns` says, beside words, which are a
 // glob or a brace expansion: the shell turns one into the names it matches, so a command word, or a word between a
 // wrapper and its command, that is one is read as a name the shell fills in.
-// `out.patterns` is set to those of the words returned, for a command read past its wrappers.
+// `out.patterns` is set to those of the words returned, for a command read past its wrappers, and `out.split` to a
+// word of a wrapper's options that bash can split.
 function unwrap(
   words: string[],
   moved: () => void = () => {},
   patterns: Pattern[] = [],
-  out: { patterns: Pattern[] } = { patterns: [] },
+  out: Unwrapped = { patterns: [] },
 ): string[] {
   let i = 0;
   for (;;) {
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[i]!)) i++;
     const equals = words[i] === undefined ? undefined : equalsName(words[i]!);
     if (equals !== undefined) words = [...words.slice(0, i), equals, ...words.slice(i + 1)];
-    if (words[i] !== undefined && (hiddenName(words[i]!) || patterns[i])) return [UNREAD_NAME, words[i]!];
+    if (words[i] !== undefined && (hiddenName(words[i]!) || isGlob(patterns[i]))) return [UNREAD_NAME, words[i]!];
     // A wrapper given by its path, such as /usr/bin/env, or in another case, is the same wrapper.
     const name = words[i] === undefined ? undefined : commandName(words[i]!);
     // busybox and toybox run the command their first word names. A shell's is read with the shells.
     if (name !== undefined && MULTI_CALL.has(name)) {
-      if (patterns[i + 1]) return [UNREAD_NAME, words[i + 1]!];
+      if (isGlob(patterns[i + 1])) return [UNREAD_NAME, words[i + 1]!];
       const applet = words[i + 1];
       if (applet !== undefined && shellOf(name, [applet]) === undefined) {
         i++;
@@ -923,6 +950,9 @@ function unwrap(
     let split = false;
     let shell: string | undefined;
     let exec = false;
+    // Whether xargs adds one word at a time, and whether it adds words after the command's own though it has -I too.
+    let single = false;
+    let counted = false;
     const past = pastOptions(words, i + 1, options, (flag, value) => {
       // env -S builds the command and its first arguments from its value, by env's own quoting and expansion.
       if (name === "env" && (flag === "S" || flag === "split-string")) split = true;
@@ -937,8 +967,14 @@ function unwrap(
       if ((name === "flock" || name === "script") && (flag === "c" || flag === "command")) shell = value;
       if (name === "watch" && (flag === "x" || flag === "exec")) exec = true;
       if (name !== "xargs") return;
-      if (flag === "I" || flag === "J") replace = value;
-      if (flag === "i" || flag === "replace") replace = value || "{}";
+      if (["n", "max-args", "L", "l", "max-lines"].includes(flag)) {
+        single = value === "1" && (flag === "n" || flag === "max-args");
+        counted = replace !== undefined && !single;
+      }
+      if (!["I", "J", "i", "replace"].includes(flag)) return;
+      replace = flag === "I" || flag === "J" ? value : value || "{}";
+      single = flag !== "J";
+      counted = false;
     });
     if (typeof past === "string") return unreadCommand(name!, past);
     if (split) return unreadCommand(name!, "-S");
@@ -946,7 +982,10 @@ function unwrap(
     i = past + (options.positionals ?? 0);
     // A glob among the wrapper's options or arguments may become several words, or none, and move where the command
     // starts.
-    for (let k = start + 1; k < Math.min(i, words.length); k++) if (patterns[k]) return [UNREAD_NAME, words[k]!];
+    for (let k = start + 1; k < Math.min(i, words.length); k++) {
+      if (isGlob(patterns[k])) return [UNREAD_NAME, words[k]!];
+      if (patterns[k] === "split") out.split ??= words[k]!;
+    }
     if (shell !== undefined) return ["sh", "-c", shell];
     // bash's time keyword times a pipeline, which can start with a keyword of its own, as in time { …; } or time ! ….
     if (name === "time") while (i < words.length && LEADING_KEYWORDS.has(words[i]!)) i++;
@@ -957,10 +996,15 @@ function unwrap(
     if (name === "xargs") {
       // xargs adds arguments from its input, so the command's text is filled in only when it runs. The command it
       // runs is read on, as a wrapper's would be.
-      const added = unknown("the arguments xargs adds");
+      const added = single ? ADDED_WORD : ADDED_WORDS;
       const rest = words.slice(i);
-      words = replace === undefined ? [...rest, added] : rest.map((w) => w.split(replace!).join(added));
-      patterns = patterns.slice(i);
+      words = replace === undefined ? rest : rest.map((w) => w.split(replace!).join(added));
+      // A word it adds, or one that starts with what it puts in, can be an option.
+      patterns = words.map((w, k) => patterns[i + k] || (w !== rest[k] && w.startsWith(UNKNOWN) ? "split" : false));
+      if (replace === undefined || counted) {
+        words = [...words, added];
+        patterns.push("split");
+      }
       i = 0;
     }
   }
@@ -975,6 +1019,12 @@ function unreadCommand(wrapper: string, option: string): string[] {
 
 // The name unreadCommand gives a command it can't read, read as one whose whole text is unknown.
 const UNREAD_POSTER = unknown("a command second-read can't read");
+
+// The one word xargs adds at a time, with -n 1 or -I.
+const ADDED_WORD = unknown("the argument xargs adds");
+
+// The words it adds otherwise.
+const ADDED_WORDS = unknown("the arguments xargs adds");
 
 // The name given a command whose name the shell fills in, followed by that word.
 const UNREAD_NAME = unknown("a command name the shell fills in");
@@ -1073,6 +1123,17 @@ function longName(given: string, options: Options): string | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+// A body file's text, or unknown text that says why it isn't read.
+function bodyText(file: string, path: string): string {
+  if (file.startsWith("~")) return unknown(`${file}, whose ~ the shell may fill in: write the folder out`);
+  try {
+    return readRegular(path);
+  } catch (e) {
+    const large = (e as Error).message === TOO_LARGE;
+    return unknown(`${file}, which ${large ? "is too large to read" : "isn't a regular file it can open"}`);
+  }
+}
+
 // A file's text, or stdin's for "-" or a path that names it. A name the shell fills in is kept as the text, so it's
 // refused unread, and input the parser doesn't know is unknown text.
 function reader(stdin: Stdin | undefined, dir: string, written: Written): (file: string) => string {
@@ -1081,7 +1142,7 @@ function reader(stdin: Stdin | undefined, dir: string, written: Written): (file:
     if (written.later) return unknown(file);
     if (written.unsure && !isAbsolute(file)) return unknown(file);
     const path = resolve(dir, file);
-    return written.texts.get(path) ?? readFileSync(path, "utf8");
+    return written.texts.get(path) ?? bodyText(file, path);
   };
   return (file) => {
     const named = file.includes(UNKNOWN) ? undefined : inputPath(file, dir);
@@ -1176,9 +1237,16 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   const target = `gh api ${endpoint ?? ""}`.trim();
   const kind = apiKind(endpoint ?? "");
   const texts: [where: string, text: string, label: string][] = [];
+  let hidden = false;
   for (const { field, typed } of fields) {
     const eq = field.indexOf("=");
     const key = eq < 0 ? field : field.slice(0, eq);
+    if (key.includes(UNKNOWN)) {
+      // Which field it is, and where its value starts, isn't known.
+      hidden = true;
+      texts.push([`a field of ${target}`, unknown(shown(field)), "a field of this gh api request"]);
+      continue;
+    }
     if (eq < 0 || DESTINATION_KEYS.has(key)) continue;
     const value = field.slice(eq + 1);
     const text = typed && value.startsWith("@") ? read(value.slice(1)) : value;
@@ -1186,7 +1254,7 @@ function ghApiPosts(args: string[], read: (file: string) => string, dir: string)
   }
   if (endpoint === "graphql") {
     const query = texts.find(([where]) => where.startsWith("the query field"))?.[1];
-    if (query !== undefined && !query.includes(UNKNOWN) && !/\bmutation\b/.test(query)) return [];
+    if (!hidden && query !== undefined && !query.includes(UNKNOWN) && !/\bmutation\b/.test(query)) return [];
   }
   if (input !== undefined) {
     const text = read(input);
@@ -1220,6 +1288,9 @@ interface MessageOptions {
   // Short options that take a value, and those that take one only when it's joined on, as in -S<key>.
   short: string;
   joined: string;
+  // Options that take no value.
+  flags: string;
+  switches: string[];
   long: Record<string, "message" | "file" | "trailer" | "value">;
 }
 
@@ -1227,6 +1298,13 @@ const COMMIT: MessageOptions = {
   where: KIND_NAMES.commit,
   short: "mFCct",
   joined: "Su",
+  flags: "aeinopqsvz",
+  switches: [
+    "--all", "--allow-empty", "--allow-empty-message", "--amend", "--branch", "--dry-run", "--edit", "--gpg-sign",
+    "--include", "--interactive", "--long", "--no-edit", "--no-gpg-sign", "--no-post-rewrite", "--no-signoff",
+    "--no-status", "--no-verify", "--null", "--only", "--patch", "--pathspec-file-nul", "--porcelain", "--quiet",
+    "--reset-author", "--short", "--signoff", "--status", "--untracked-files", "--verbose", "--verify",
+  ],
   long: {
     "--message": "message",
     "--file": "file",
@@ -1247,6 +1325,11 @@ const TAG: MessageOptions = {
   where: "this tag message",
   short: "mFu",
   joined: "n",
+  flags: "adefilsv",
+  switches: [
+    "--annotate", "--column", "--create-reflog", "--delete", "--edit", "--force", "--ignore-case", "--list",
+    "--no-column", "--no-sign", "--omit-empty", "--sign", "--verify",
+  ],
   long: {
     "--message": "message",
     "--file": "file",
@@ -1290,7 +1373,10 @@ function gitPosts(
         if (!isDirect(dir, to)) direct = false;
         dir = resolve(dir, to);
         if (isAbsolute(to)) files = { ...files, unsure: false };
-      } else plain = false;
+      } else {
+        plain = false;
+        files = { ...files, unsure: true };
+      }
     } else if (GIT_VALUE_OPTIONS.has(arg)) {
       i++;
       plain = false;
@@ -1330,12 +1416,12 @@ function isDirect(dir: string, path: string): boolean {
 // src/*.ts, is left alone.
 function gitPattern(args: string[], patterns: Pattern[]): string | undefined {
   let i = 0;
-  while (i < args.length && (args[i]!.startsWith("-") || patterns[i])) {
+  while (i < args.length && (args[i]!.startsWith("-") || isGlob(patterns[i]))) {
     if (args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!)) i++;
     i++;
   }
   const posts = args[i] === "commit" || args[i] === "tag";
-  return args.find((arg, k) => patterns[k] && (k <= i || arg.startsWith("-") || posts || patterns[k] === "brace"));
+  return args.find((arg, k) => isGlob(patterns[k]) && (k <= i || arg.startsWith("-") || posts || patterns[k] === "brace"));
 }
 
 // A word of a git or gh call that the shell fills in and that can make it another command, or add options to it: the
@@ -1369,6 +1455,88 @@ function severalWords(word: string, arrays: Set<string>): boolean {
         !!flag || !!mark || (index === undefined ? several(braced || bare) : !/^\[[-+$\w{} "'.]+\]$/.test(index)),
     ),
   );
+}
+
+// A word of a git or gh call that posts which the shell fills in and which can be an option: one that starts with - and
+// whose option's name or letters are filled in, or one with an unquoted part, which bash can split, `before` the
+// command among its wrapper's options too. A lone variable given as the issue or pull request, or the one word xargs
+// adds there, is read as its number, and after -- no word is an option. Any gh api call can post with one more option,
+// so only its endpoint may be split, when it doesn't post as written (`posts`).
+function filledWord(
+  name: string,
+  args: string[],
+  patterns: Pattern[],
+  posts: boolean,
+  before: string | undefined,
+): { word: string; quotable: boolean } | undefined {
+  const command = name === "git" ? gitCommand(args) : undefined;
+  const git = command === "commit" ? COMMIT : command === "tag" ? TAG : undefined;
+  const api = name === "gh" && args[0] === "api";
+  const takes = git
+    ? (flag: string) => git.short.includes(flag[1]!) || git.joined.includes(flag[1]!)
+    : api
+      ? (flag: string) => GH_API_VALUE_FLAGS.has(flag)
+      : name === "gh" ? ghValueFlags(args) : undefined;
+  if (takes === undefined) return undefined;
+  const end = args.findIndex((arg, k) => arg === "--" && !mayTakeNext(args[k - 1] ?? "", takes, git));
+  const options = end < 0 ? args : args.slice(0, end);
+  const named = options.find((arg) => hiddenOption(arg, takes));
+  if (named !== undefined) return { word: named, quotable: false };
+  if (before !== undefined && (!api || posts)) return { word: before, quotable: true };
+  const item = name === "gh" && !api ? parseGh(args)?.item : undefined;
+  const lone =
+    item !== undefined &&
+    (item === ADDED_WORD || /^\u{E000}\$(?:\w+|\{\w+\})\u{E001}$/u.test(item)) &&
+    args.indexOf(item) === args.lastIndexOf(item);
+  const endpoint = api && !posts ? apiEndpoint(args) : -1;
+  const word = options.find(
+    (arg, k) => patterns[k] === "split" && !(lone && arg === item) && (k !== endpoint || arg === ADDED_WORDS),
+  );
+  return word === undefined ? undefined : { word, quotable: /[$`]/.test(word) };
+}
+
+// Whether the shell fills in which option a word that starts with - is, rather than only the option's value.
+function hiddenOption(arg: string, takes: (flag: string) => boolean): boolean {
+  if (!arg.startsWith("-")) return false;
+  if (arg.startsWith("--")) return arg.split("=")[0]!.includes(UNKNOWN);
+  for (const c of arg.slice(1)) {
+    if (c === UNKNOWN) return true;
+    if (takes(`-${c}`)) return false;
+  }
+  return false;
+}
+
+// Whether the word after this one may be its value: it's an option that takes one, or one that isn't listed.
+function mayTakeNext(arg: string, takes: (flag: string) => boolean, git: MessageOptions | undefined): boolean {
+  if (!arg.startsWith("-")) return false;
+  if (arg.startsWith("--")) return !arg.includes("=") && !git?.switches.includes(arg);
+  for (let j = 1; j < arg.length; j++) {
+    if (takes(`-${arg[j]}`)) return j + 1 === arg.length && !git?.joined.includes(arg[j]!);
+    if (!git?.flags.includes(arg[j]!)) return true;
+  }
+  return false;
+}
+
+// Where a gh api call's endpoint is among its words: the first that's no option or option's value.
+function apiEndpoint(args: string[]): number {
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith("-")) return i;
+    if (arg.startsWith("--")) {
+      if (GH_API_VALUE_FLAGS.has(arg)) i++;
+      continue;
+    }
+    const flag = shortFlag(arg, (f) => GH_API_VALUE_FLAGS.has(f));
+    if (flag !== undefined && flag.value === undefined) i++;
+  }
+  return -1;
+}
+
+// git's subcommand, past its own options.
+function gitCommand(args: string[]): string | undefined {
+  let i = 0;
+  while (args[i]?.startsWith("-")) i += args[i] === "-C" || GIT_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
+  return args[i];
 }
 
 // Each -m is a paragraph of the one message.

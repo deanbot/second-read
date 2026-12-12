@@ -85,6 +85,45 @@ test("parseShell marks what the shell fills in only when it runs", () => {
   assert.deepEqual(words(`echo $((1 + 2)) <(ls)`), [["ls"], ["echo", marked("$((1 + 2))"), marked("<(ls)")]]);
 });
 
+test("parseShell reads a line continuation as joining the text around it", () => {
+  const words = (source: string) => parseShell(source).map((c) => c.words);
+  const X = "\u{E000}$X\u{E001}";
+  assert.deepEqual(words('c "a $\\\nX b"'), [["c", `a ${X} b`]]);
+  assert.deepEqual(words("c a$\\\n\\\nX"), [["c", `a${X}`]]);
+  assert.deepEqual(parseShell("c $\\\nX")[0]?.patterns, [false, "split"]);
+  assert.deepEqual(words("c $=\\\nX $\\\n@"), [["c", "\u{E000}$=X\u{E001}", "\u{E000}$@\u{E001}"]]);
+  assert.deepEqual(words("gi\\\nt status &&\\\ngit log |\\\n cat"), [["git", "status"], ["git", "log"], ["cat"]]);
+  assert.deepEqual(words("c '$\\\nX' \"$\\\n b\""), [["c", "$\\\nX", "$ b"]]);
+  assert.deepEqual(parseShell("c <<< \\\n a")[0]?.stdin, { text: "a\n" });
+  assert.deepEqual(parseShell("c < \\\n a")[0]?.stdin, { file: "a" });
+  // Where it joins two characters into one operator, it's syntax the parser doesn't read.
+  for (const source of ['c "$\\\n(d)"', "c $\\\n{X}", "c $\\\n'a'", "c <\\\n<E\na\nE", "c <\\\n(d)", "c 3\\\n<a", "c <<\\\n-E\n\ta\n\tE\nd", "c &\\\n>a", "c >\\\n>a"]) {
+    assert.ok(parseShell(source).some((c) => c.unread !== undefined), source);
+  }
+});
+
+test("parseShell ends a heredoc at its delimiter as the shell joins its lines", () => {
+  const read = (source: string) => parseShell(source).map((c) => [c.words.join(" "), c.stdin && "text" in c.stdin ? c.stdin.text : undefined]);
+  assert.deepEqual(read("c <<E\na \\\nE\nb\nE\nd"), [["c", "a E\nb\n"], ["d", undefined]]);
+  assert.deepEqual(read("c <<EOF\na\nEO\\\nF\nd"), [["c", "a\nEO"], ["d", undefined]]);
+  assert.deepEqual(read("c <<E\na \\\\\nE\nd"), [["c", "a \\\n"], ["d", undefined]]);
+  assert.deepEqual(read("c <<'E'\na \\\nE\nd"), [["c", "a \\\n"], ["d", undefined]]);
+  // With <<-, a joined line keeps its tabs.
+  assert.deepEqual(read("c <<-EF\n\ta\n\tE\\\n\tF\nb\n\tEF\nd"), [["c", "a\nE\tF\nb\n"], ["d", undefined]]);
+  assert.deepEqual(read("c <<-EF\n\ta\n\tE\\\nF\nd"), [["c", "a\nE"], ["d", undefined]]);
+  // After an empty line the shells differ, so it's syntax the parser doesn't read.
+  const unread = (source: string) => parseShell(source).some((c) => c.unread !== undefined);
+  assert.equal(unread("c <<-EF\n\t\\\n\tEF\nb\nEF"), true);
+  assert.equal(unread("c <<-EF\n\\\nEF"), false);
+  assert.equal(unread("c <<EF\n\\\n\tEF\nEF"), false);
+});
+
+test("parseShell reads a long run of backslashes in a heredoc at once", () => {
+  const start = performance.now();
+  parseShell(`c <<E\n${"\\".repeat(200_000)}a\nE`);
+  assert.ok(performance.now() - start < 2000);
+});
+
 test("parseShell marks each word that is an unquoted glob or brace expansion, and leaves quoted ones as written", () => {
   const patterns = (source: string) => parseShell(source).map((c) => c.patterns);
   assert.deepEqual(patterns(`/bin/gi? a* b`), [["glob", "glob", false]]);
@@ -97,9 +136,12 @@ test("parseShell marks each word that is an unquoted glob or brace expansion, an
     assert.deepEqual(patterns(`${word} commit`), [["brace", false]], word);
   }
   // Quoted, escaped or filled-in parts are taken as written, and a [ or { that opens nothing isn't a pattern.
-  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `\${x}`]) {
+  for (const word of [`'gi?'`, `gi\\?`, `gi'?'`, `"gi*"`, `$'gi?'`, `'['x]`, `"{"a,b}`, `{a','b}`, `{a},`, `gi{t}`, `{}`, `gi[`, `[`, `"\${x}"`]) {
     assert.deepEqual(patterns(`${word} commit`), [undefined], word);
   }
+  // An unquoted part the shell fills in can be split, but a number can't.
+  for (const word of ["${x}", "$x", "a$(b)", "`b`", '"a"$1', "$@", "$=x"]) assert.deepEqual(patterns(`c ${word}`).at(-1), [false, "split"], word);
+  for (const word of ['"$x"', "$((1))", "$#", "$?", "$$", "$'a'", '$"a"', "a$", "\\$x", "'$x'"]) assert.deepEqual(patterns(`c ${word}`), [undefined], word);
   // A lone { opens a group, which is dropped with the flag beside it.
   const { block: _, ...group } = parseShell(`{ a* x; }`)[0]!;
   assert.deepEqual(group, { words: ["a*", "x"], expands: true, patterns: ["glob", false] });
