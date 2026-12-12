@@ -412,8 +412,8 @@ with a quote in it or whose closing parentheses aren't together, bash's `${ comm
 with a quote, a parenthesis, a `$` or a backslash inside an array's `(…)`, and a subshell, a substitution or a
 `${…}` that never closes (a `)` in a comment doesn't close one). A command line is read by bash's syntax, plus the
 zsh forms above and two more. A word that starts with an unquoted `=`, empty quotes before it aside (`""=git`),
-which zsh replaces with a command's full path, is text the shell fills in, and as a command's name, as in `=git`, it's that command. `=(…)` is
-read as `<(…)`: its commands are read and its file's text isn't known, so a shell given one as its script is denied as
+which zsh replaces with a command's full path, is text the shell fills in, and as a command's name, as in `=git`,
+it's that command. `=(…)` is read as `<(…)`: its commands are read and its file's text isn't known, so a shell given one as its script is denied as
 one it can't find.
 A script for `sh -c`, `eval`, `watch`, `flock -c` or `script -c` with any part the outer shell fills in, such as
 `bash -c "echo $X"`, is denied the same way, since that part becomes script text; single-quote the script so the
