@@ -25,6 +25,8 @@ the text.
 - **Who you are on this machine:** your account name, your machine's name and email addresses, apart from the
   ones you allow (such as GitHub's `noreply` address). Your own address, git's `user.email`, is checked whatever a
   repository allows.
+- **Details of your machine's hardware:** its core count, model year, OS version and free disk space. A requirement, a
+  CI runner's size, and the chip and memory a measurement names are fine.
 - **Money and accounts:** plans, billing, payments, spending, usage limits, what you will or won't pay for, and
   credentials.
 - **Your own list of private words:** project, folder, character or client names, in a file on your machine that is
@@ -82,6 +84,7 @@ allowed_words = ["billing"]               # money words that are fine to post
 allowed_emails = ["*@example.com"]
 allowed_paths = ["~/.config/some-tool"]
 allowed_names = ["juniper"]               # your account or machine name, when it's an ordinary word
+allow_machine_details = false             # true lets your machine's hardware details through; see below
 ```
 
 A term matches in any case, with or without accents, in fullwidth forms, with invisible characters inside it, and
@@ -133,8 +136,21 @@ The machine name isn't flagged when it's one a system gives by default, such as 
 name someone chose can say who they are. If yours is a word that's fine to post, put it in `allowed_names`, and
 the same goes for an account name. Paths with your account name in them are still flagged.
 
+A detail of your machine is found by how it's written, never by reading your machine:
+
+- **A core count or a model year** counts on a computer the text names, such as a laptop or a Mac, whoever's it is.
+- **An OS version or free disk space** counts only in a sentence that names your machine: `my`, `our`, `this`,
+  `the local`, `the author's`, `the maintainer's` or `the reviewer's`, then a word for a computer or a disk.
+- **A requirement and a hosted computer pass:** what something needs, supports or is recommended for, a CI runner, a
+  virtual machine, a container, a server or a cloud instance.
+
+So it also refuses an example that names a computer by its core count, or a bug seen on one model year. It misses an OS
+version with no word for whose machine it is, since that reads the same as what a release was tested on, and a core
+count beside words for a server or a CI runner. To rewrite one, drop the number, or name only the chip and memory of
+what you measured. `allow_machine_details = true` in your own file switches this check off; `allowed_words` doesn't.
+
 A repository can check in a `.second-read.toml` with the same `allowed_*` keys, but for `allowed_names`: naming
-your machine there would post it. It can't hold `terms`, and it's an error if it names one of your private terms.
+your machine there would post it. `allow_machine_details` there is an error too. It can't hold `terms`, and it's an error if it names one of your private terms.
 Since anyone who can change the repository can change it, it also can't switch a whole check off: `allowed_paths`
 can't take in all of `~` or a temp folder (with `..` resolved, so not a path that climbs back up to `~` either), and
 each `allowed_emails` pattern needs a fixed domain (`*@example.com` or `*@*.example.com`, not `*@*` or `*@*.com`).

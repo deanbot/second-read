@@ -17,6 +17,7 @@ const noRules: Rules = {
   allowedPaths: [],
   allowedNames: [],
   userAllowedEmails: [],
+  allowMachineDetails: false,
 };
 
 function found(text: string, rules: Partial<Rules> = {}, who: Identity = identity): [string, string][] {
@@ -297,6 +298,94 @@ test("an allowed word switches off one money word only", () => {
     ["money (amounts)", "$20"],
   ]);
   assert.deepEqual(found(text, { allowedWords: ["payments", "amounts", "Billing"] }), []);
+});
+
+const MACHINE_DETAILS: [string, string[]][] = [
+  [
+    "core count",
+    [
+      "The run took 40 s on a\n12-core machine.", "Flaky on a 12-core machine", "Timed on the 12-core laptop",
+      "On a machine with 12 cores it hangs.", "Flaky on a 12-core machine, passes in CI",
+      "Passes in CI but hangs on a 12-core machine", "The test needs 40 s on a 12-core machine",
+      "The machine has 12 cores.", "my laptop has 12 cores", "my laptop, an M2 Pro with 12 cores", "On my laptop (12 cores) it hangs",
+      "a **12-core** machine", "a 12‑core machine", "an eight-core Mac", "a 12 core MacBook Pro",
+      "a 12-core M2 Pro machine", "the author's machine has 12 CPUs", "a 12-CPU workstation",
+      "my laptop's core count is 12", "8 threads on an 8-core machine", "Server start takes 4 s on a 12-core machine",
+      "> timed on a\n> 12-core machine", "my 12-core laptop is required",
+    ],
+  ],
+  [
+    "model year",
+    [
+      "measured on a 2019 MacBook Pro", "the author's 2019 iMac", "on a mid-2015 iMac", "The bench needs my 2019 iMac.", "Timed on 2019 MacBook Pro", "MacBook Pro (16-inch, 2021)",
+      "MacBook Air 2020", "a 2021 M1 Max laptop", "a laptop from 2019", "my laptop is from 2019",
+      "Mac mini, late 2018",
+    ],
+  ],
+  [
+    "OS version",
+    [
+      "my machine runs macOS 14.2", "The author’s laptop is on macOS Sonoma 14.2",
+      "Seen on this machine with Ubuntu 24.04", "On my Mac: Darwin 23.1.0", "the local machine, Windows 11",
+    ],
+  ],
+  [
+    "free disk space",
+    [
+      "my disk has 9 GB free", "this machine has 9 GB left", "the author's disk is 95% full",
+      "my laptop has only 9 GB of free disk space", "this Mac: free disk space is 9 GB",
+      "my machine is down to 9GB of disk space available",
+    ],
+  ],
+];
+
+for (const [detail, texts] of MACHINE_DETAILS) {
+  test(`the author's machine's ${detail} is found`, () => {
+    for (const text of texts) assert.deepEqual([...new Set(found(text).map(([c]) => c))], ["machine detail"], text);
+  });
+}
+
+test("a requirement, a hosted computer, a chip and memory, and a word for any computer aren't machine details", () => {
+  for (const text of [
+    "the target: an M2 Pro with 32 GB", "Measured on an M2 Pro with 32 GB: 40 ms", "on a multi-core machine",
+    "on a single-core machine", "under load", "my multi-core laptop", "requires macOS 14 or later",
+    "Works on my machine, but requires macOS 14 or later", "crashes on macOS 14", "tested on macOS 14",
+    "needs 2 GB free", "Needs 2 GB of free disk space", "frees 2 GB", "needs an 8-core machine",
+    "at least an 8-core machine", "an 8-core machine or better", "Requires a machine with 8 cores",
+    "a machine with 8 cores is required", "must run on an 8-core machine", "a 4-core CI runner",
+    "a 4-core CI machine", "CI runs on a 4-core machine", "GitHub's runner is a 4-core machine",
+    "a 4-core virtual machine", "a virtual machine with 4 cores", "a 4-core machine in the cloud",
+    "on the CI runner, a 4-core machine, it takes 3 min", "a 4-core cloud VM", "a container with 4 cores",
+    "a 32-core server", "the runner has 14 GB free", "The runner has 4 cores and passes on my machine",
+    "my machine passes, the 4-core runner fails", "supports 2019 and later MacBooks",
+    "supports the 2019 MacBook Pro", "the 2024 machine learning course", "On 12 March 2024 machine tests broke",
+    "In 2024 laptop sales fell", "any 8-core machine", "on 8-core machines", "uses 4 cores on a machine under load",
+    "my machine had 2 GB of memory left", "my machine had 2 GB free memory", "It fails on my machine\n> tested on macOS 14", "my laptop has 32 GB", "our CI machine has 4 cores",
+    "This change makes the machine faster, with macOS 14 support", "This core change uses 4 cores",
+    "Fixes the core module (#12) on this machine", "12 core contributors met", "the 2024 Mac app release",
+    "Reproduced on my machine. Requires macOS 14.",
+  ]) {
+    assert.deepEqual(found(text), [], text);
+  }
+});
+
+test("a machine detail is reported as written, and only the user's own setting lets one through", () => {
+  const text = "Slow on a\n**12-core** machine.";
+  assert.deepEqual(found(text), [["machine detail", "12-core** machine"]]);
+  assert.deepEqual(found(text, { allowedWords: ["12-core machine", "12-core** machine", "machine detail"] }), [
+    ["machine detail", "12-core** machine"],
+  ]);
+  assert.deepEqual(found(text, { allowMachineDetails: true }), []);
+});
+
+test("machine details are read in time that grows with the text, whatever it repeats", () => {
+  const texts = ["my" + " ".repeat(100_000), "the 2019 ".repeat(11_000), "on a 12-core machine ".repeat(5000), "\n".repeat(100_000)];
+  for (const text of texts) {
+    const started = performance.now();
+    check(text, { identity, rules: noRules });
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2000, `${JSON.stringify(text.slice(0, 20))} repeated took ${elapsed.toFixed(0)} ms`);
+  }
 });
 
 test("private terms, matched however they're written", () => {

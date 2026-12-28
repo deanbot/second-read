@@ -91,6 +91,9 @@ check exits 0 when the text is clean, 1 with findings, and 2 when the check itse
 
 const FIX_TEXT = "fix the text and try again";
 
+const FIX_MACHINE =
+  "For a machine detail, drop the number, or name only the measurement target's chip and memory.\n";
+
 class UsageError extends Error {}
 
 // The commands that check text. When one fails, whatever called it refuses the post.
@@ -237,12 +240,13 @@ export function report(
       }
       return `  ${position.padEnd(7)} ${category.padEnd(22)} ${text}\n`;
     });
+  const machine = sections.some((s) => s.findings.some((f) => f.category === "machine detail")) ? FIX_MACHINE : "";
   if (sections.length === 1) {
     const [only] = sections as [Section];
-    return `second-read: ${count} in ${only.where}. Nothing was changed; ${fix}.\n${rows(only).join("")}`;
+    return `second-read: ${count} in ${only.where}. Nothing was changed; ${fix}.\n${rows(only).join("")}${machine}`;
   }
   const body = sections.map((s) => `In ${s.where}:\n${rows(s).join("")}`);
-  return `second-read: ${count}. Nothing was changed; ${fix}.\n${body.join("")}`;
+  return `second-read: ${count}. Nothing was changed; ${fix}.\n${body.join("")}${machine}`;
 }
 
 function runHooks(io: Io, args: string[]): number {
@@ -493,13 +497,13 @@ function pushFix(found: PushFound): string {
   return `${fixes.join(", ")}, and push again`;
 }
 
-// A ref name joins its words with - _ / or . where a message has spaces, and a money phrase of more than one word
-// matches only across spaces. So the name is checked again with those read as spaces, which keeps every column
-// where it was. Only money comes from that pass: an email or a path in the name has to be read as it is.
+// A ref name joins its words with - _ / or . where a message has spaces, and a phrase of more than one word, about
+// money or the machine, matches only across spaces. So the name is checked again with those read as spaces, which
+// keeps every column where it was. Only those two come from that pass: an email or a path in the name has to be read as it is.
 function checkName(name: string, identity: Identity, rules: Rules): Finding[] {
   const findings = check(name, { identity, rules, kind: "commit" });
   const spaced = check(name.replace(/[-_/.]/g, " "), { identity, rules, kind: "commit" }).filter(
-    (f) => f.category === "money" && !findings.some((g) => f.start < g.end && g.start < f.end),
+    (f) => (f.category === "money" || f.category === "machine detail") && !findings.some((g) => f.start < g.end && g.start < f.end),
   );
   if (spaced.length === 0) return findings;
   const quoted = spaced.map((f) => ({ ...f, text: name.slice(f.start, f.end) }));

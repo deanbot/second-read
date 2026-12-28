@@ -106,6 +106,20 @@ test("only the user's own file can stop the machine name being flagged", async (
   assert.equal(user.code, 0, user.out);
 });
 
+test("only the user's own file can let a machine detail through", async () => {
+  const text = "Flaky on a 12-core machine";
+  const words = await run(["check"], text, (_config, cwd) =>
+    writeFileSync(join(cwd, ".second-read.toml"), 'allowed_words = ["12-core machine"]\n'),
+  );
+  assert.equal(words.code, 1);
+  assert.match(words.out, /machine detail +"12-core machine"\nFor a machine detail, drop the number/);
+  const key = "allow_machine_details = true\n";
+  const repo = await run(["check"], text, (_config, cwd) => writeFileSync(join(cwd, ".second-read.toml"), key));
+  assert.equal(repo.code, 2);
+  assert.match(repo.err, /allow_machine_details belongs in your own config file/);
+  assert.equal((await run(["check"], text, userFile(key))).code, 0);
+});
+
 test("the check failing exits 2, so a guard refuses rather than waving the post through", async () => {
   const cases: [string[], ((config: string, cwd: string) => void) | undefined, RegExp][] = [
     [["check", "--kind", "tweet"], undefined, /--kind must be one of/],
@@ -359,7 +373,7 @@ test("SECOND_READ_GUARD_CONFIG_DIR may be the account's own default folder, even
 
 test("a report that hides terms says nothing of a term's length, in its lines or its columns", () => {
   const identity = { user: "example", home: "/Users/example", host: "example-laptop", tempDirs: [], emails: [] };
-  const rules = { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], userAllowedEmails: [] };
+  const rules = { terms: [], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], userAllowedEmails: [], allowMachineDetails: false };
   // The same sentences with a short term and a long one.
   const reason = ([first, second]: [string, string]) => {
     const term = `${first} ${second}`;

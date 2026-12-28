@@ -16,6 +16,8 @@ export interface UserConfig {
   allowedEmails: string[];
   allowedPaths: string[];
   allowedNames: string[];
+  // Switches off the check for a detail of the author's machine.
+  allowMachineDetails: boolean;
   // Check commit and tag messages when they're made even in a repository whose remotes never leave the machine.
   checkLocalCommits: boolean;
   scopes: Scope[];
@@ -31,7 +33,7 @@ export interface Scope {
   paths: string[];
 }
 
-export type Allowlists = Omit<UserConfig, "terms" | "allowedNames" | "checkLocalCommits" | "scopes">;
+export type Allowlists = Pick<UserConfig, "allowedWords" | "allowedEmails" | "allowedPaths">;
 
 export interface RepoConfig extends Allowlists {
   // Globs of the files whose added lines pre-push checks for private terms only.
@@ -144,22 +146,20 @@ export function loadUserConfig(path: string): UserConfig {
       allowedEmails: [],
       allowedPaths: [],
       allowedNames: [],
+      allowMachineDetails: false,
       checkLocalCommits: false,
       scopes: [],
     };
   }
   const values = parseFile(path);
-  const checkLocal = values.check_local_commits;
-  if (checkLocal !== undefined && typeof checkLocal !== "boolean") {
-    throw new ConfigError(`${path}: "check_local_commits" must be true or false`);
-  }
-  const lists = allowLists(values, path, ["terms", "allowed_names", "check_local_commits", ...SCOPE_KEYS]);
+  const lists = allowLists(values, path, ["terms", "allowed_names", "allow_machine_details", "check_local_commits", ...SCOPE_KEYS]);
   const terms = stringList(values, "terms", path);
   return {
     terms,
     ...lists,
     allowedNames: stringList(values, "allowed_names", path),
-    checkLocalCommits: checkLocal === true,
+    allowMachineDetails: flag(values, "allow_machine_details", path),
+    checkLocalCommits: flag(values, "check_local_commits", path),
     scopes: [...termExceptions(values, path, terms), ...scopedAllow(values, path)],
   };
 }
@@ -242,6 +242,11 @@ export function loadRepoConfig(path: string, terms: string[]): RepoConfig {
     throw new ConfigError(
       `${path}: allowed_names belongs in your own config file, since naming your account or machine in a ` +
         `repository posts it`,
+    );
+  }
+  if (Object.hasOwn(values, "allow_machine_details")) {
+    throw new ConfigError(
+      `${path}: allow_machine_details belongs in your own config file, since it switches off a whole check`,
     );
   }
   const folded = fold(source).text;
@@ -346,6 +351,7 @@ export function mergeRules(user: UserConfig, repo: Allowlists | undefined, to: (
     allowedPaths: [...user.allowedPaths, ...scopes.flatMap((s) => s.paths), ...(repo?.allowedPaths ?? [])],
     allowedNames: user.allowedNames,
     userAllowedEmails,
+    allowMachineDetails: user.allowMachineDetails,
   };
 }
 
@@ -371,6 +377,9 @@ allowed_emails = []
 
 # Paths that are fine to post, such as "~/.config/some-tool".
 allowed_paths = []
+
+# Set this to let through details of your machine: its core count, model year, OS version and free disk space.
+allow_machine_details = false
 
 # A commit or tag message is checked when it's made only in a repository with a remote that leaves this machine;
 # pre-push checks the rest when they're pushed somewhere that does. Set this to check them all when they're made.
@@ -399,6 +408,12 @@ function allowLists(values: TomlDocument, path: string, extra: string[]): Allowl
     allowedEmails: stringList(values, "allowed_emails", path),
     allowedPaths: stringList(values, "allowed_paths", path),
   };
+}
+
+function flag(values: TomlDocument, key: string, path: string): boolean {
+  const value = values[key];
+  if (value !== undefined && typeof value !== "boolean") throw new ConfigError(`${path}: "${key}" must be true or false`);
+  return value === true;
 }
 
 function stringList(values: TomlDocument, key: string, path: string): string[] {
