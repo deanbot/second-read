@@ -187,15 +187,21 @@ const COMPUTER =
 const DESCRIBED =
   "(?:(?:own|old|older|new|work|home|personal|main|dev|development|local|test|linux|windows|apple|intel|amd|arm|silicon|" +
   "pro|max|ultra|gaming|[^\\s*_`]{0,15}\\d[^\\s*_`]{0,15}) ){0,5}";
+// "this box" is as often a checkbox.
 const OWNER = phrase(
-  `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this|the (?:local|dev|development|test)|a local) ` +
+  `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this(?! box)|the (?:local|dev|development|test)|a local) ` +
     `${DESCRIBED}(?:${COMPUTER}|(?:disk|drive|ssd)${END})`,
 );
 
+// What can stand between a core count and the rest: "12-core, 32 GB machine", "12-core (24-thread) desktop".
+const BESIDE = "(?: ?\\([^()\\n]{1,30}\\) |,? | ?/ ?)";
+
 // Details that name their computer, so they count with no owner.
 const ON_COMPUTER = [
-  `${START}${COUNT}[-‐–\\s]?(?:core|cpu) (?:(?!(?:on|in|of|the|an?|and|per|for|to|with|is|was)${END})[\\p{L}\\p{N}.'’-]{1,20} ){0,3}?${COMPUTER}`,
-  `${START}${COMPUTER}(?:,? (?:with|has|had|having) (?:only |just )?| ?\\(|, )${COUNT}[-\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
+  // With a space, "core" may be a plain adjective ("3 core Mac shortcuts"), so less may stand between.
+  `${START}${COUNT}[-‐–]?(?:core|cpu)${BESIDE}(?:(?!(?:on|in|of|the|an?|and|per|for|to|with|is|was)${END})[\\p{L}\\p{N}.'’/-]{1,20} ){0,3}?${COMPUTER}`,
+  `${START}${COUNT} (?:core|cpu)${BESIDE}${DESCRIBED}${COMPUTER}(?! (?:shortcuts?|features?|tests?|files?|settings?|commands?|modules?))`,
+  `${START}${COMPUTER}(?:,? (?:(?:that|which) )?(?:with|has|had|having) (?:only |just |an? )?| ?\\(|, )${COUNT}[-\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
   `(?:${START}(?:an?|the|one|my|our|this)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${COMPUTER}`,
   `${START}${YEAR} ${DESCRIBED}(?:macbook|imac|mac (?:mini|studio|pro))${END}`,
   `${START}${COMPUTER}(?: ?\\(| from (?:the )?)(?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
@@ -234,7 +240,10 @@ const HOSTED_AFTER = phrase(
 const REQUIRED_BEFORE = phrase(
   `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum|at least|must|should):? ` +
     "(?:(?!(?:on|in)[\\s*_`])[\\p{L}\\p{N}'’.-]{1,20} ){0,4}(?:(?:run|running) on (?:(?:an?|the) )?)?" +
-    "|supported on (?:(?:an?|the) )?|(?:any|every|each) )$",
+    "|supported on (?:(?:an?|the) )?|(?:any|every|each) " +
+    // A threshold the program checks. Without the "if", "my disk has under 9 GB free" says what the disk has.
+    "|(?:if|when|whenever|unless|until|warns?|refuses?|fails?|stops?) (?:[^\\s*_`]{1,30} ){0,8}" +
+    "(?:(?:less|fewer|more) than|under|below|over|above) )$",
   "u",
 );
 const REQUIRED_AFTER = phrase(
