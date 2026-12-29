@@ -69,7 +69,10 @@ export interface Io {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   cwd: string;
+  // Runs git for the user's addresses, so it's asked only once there's text to check.
   identity: () => Identity;
+  // The home folder, which HOME can set, read without git.
+  home: () => string;
   // The home folder the OS account names, which no environment variable changes, if there is one.
   accountHome: () => string | undefined;
   // How to run this CLI again (the node binary and the script), for the hooks and the shim to call.
@@ -399,7 +402,7 @@ interface GuardOutput {
 }
 
 function guardOutput(io: Io): GuardOutput {
-  const dir = guardConfigDir(io.env, io.identity().home);
+  const dir = guardConfigDir(io.env, io.home());
   if (dir === undefined) return { file: undefined, terms: [] };
   // A repository's own settings can set the variable too, so it gets the rules SECOND_READ_CONFIG_DIR has.
   const top = isAccountConfigDir(dir, io.platform, io.accountHome()) ? undefined : insideRepository(dir);
@@ -672,7 +675,7 @@ function defaultUserFile(io: Io): string {
 // repository is refused, wherever the check runs from: a config there says whatever that repository wants. The
 // account's own default folder is the exception, since no repository's settings can choose it.
 function ownConfigDir(io: Io): ConfigFolder & { own: boolean } {
-  const folder = configFolder(io.env, io.platform, io.identity().home);
+  const folder = configFolder(io.env, io.platform, io.home());
   const own = isAccountConfigDir(folder.dir, io.platform, io.accountHome());
   const top = own ? undefined : insideRepository(folder.dir);
   if (top !== undefined) {
@@ -694,10 +697,10 @@ function shellQuote(text: string): string {
 }
 
 // The config file the plugin's config_dir option names, if it's set. An option that can't be read is kept as the
-// error, so it stops only the calls that post.
+// error, so it stops only the calls that post, and an MCP tool's, which the file it names may list.
 function claudeUserFile(io: Io): ChosenFile | Error | undefined {
   try {
-    const dir = pluginConfigDir(io.env, io.identity().home);
+    const dir = pluginConfigDir(io.env, io.home());
     if (dir === undefined) return undefined;
     const setting = "second-read's config_dir option";
     return { path: join(dir, USER_FILE), setting, clear: "clear the option in /config or /plugin" };

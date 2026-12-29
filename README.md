@@ -550,12 +550,14 @@ a repository's file does that to everyone who works there with an older version.
 **What can deny every MCP call:** the plugin's hook starts on each MCP call, which takes about a tenth of a second, and
 reads the config to see whether the tool is listed. When it can't tell, it denies the call, whichever tool it is:
 
-- your `config.toml` or the repository's `.second-read.toml` can't be opened, isn't valid TOML, or has a mistake in an
-  `[[mcp_tools]]` block. The reason names the file. Fix it: reading and editing files, and commands that don't post,
-  still work. A mistake elsewhere in your own file stops only posts and listed tools, and one
-  elsewhere in the repository's only posts;
-- the config folder isn't one the check takes: it has no `config.toml`, isn't an absolute path, or is inside a
-  repository. The reason names the setting to fix;
+- your `config.toml` or the repository's `.second-read.toml` can't be opened, has a mistake in an `[[mcp_tools]]` block,
+  or holds something second-read can't parse. That's more than broken TOML: it reads only strings, `true` and `false`,
+  arrays of strings, and the `[[blocks]]` it knows, so a number, a `[table]` or any other `[[block]]` counts. The
+  reason names the file. Fix it: reading and editing files, and commands that don't post, still work. Any other
+  mistake, such as a key it doesn't know, stops only posts and listed tools when it's in your own file, and only posts
+  when it's in the repository's;
+- the config folder isn't one the check takes: it has no `config.toml`, unless it's your account's default folder, it
+  isn't an absolute path, or it's inside a repository. The reason names the setting to fix;
 - the hook can't run, crashes or times out. See [how to get out of that](#when-the-hook-cant-run).
 
 ### The model check

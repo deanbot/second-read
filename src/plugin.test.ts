@@ -1170,6 +1170,12 @@ test("an unlisted MCP tool is denied only when the config can't say whether it's
   assert.equal(other(TERMS, 'allowed_paths = ["~"]\n').denied, false);
   for (const [user, repoFile, message] of [
     ["terms = [", undefined, /config\.toml: line 1/],
+    // Good TOML, but more than second-read reads.
+    ["limit = 5\n", undefined, /config\.toml: line 1: expected a string, a boolean or an array of strings/],
+    ["[notes]\n", undefined, /config\.toml: line 1: \[tables\] aren't supported/],
+    ["[[notes]]\n", undefined, /config\.toml: line 1: a \[\[block\]\] it doesn't know/],
+    [TERMS, "limit = 5\n", /\.second-read\.toml: line 1: expected a string/],
+    [TERMS, "[[notes]]\n", /\.second-read\.toml: line 1: a \[\[block\]\] it doesn't know/],
     [`${TERMS}[[mcp_tools]]\nmatch = "*/*"\n`, undefined, /config\.toml: \[\[mcp_tools\]\] block 1: "match" names no server/],
     [TERMS, "allowed_words = [", /\.second-read\.toml: line 1/],
     [TERMS, '[[mcp_tools]]\nmatch = "*/*"\n', /\.second-read\.toml: \[\[mcp_tools\]\] block 1: "match" names no server/],
@@ -1184,4 +1190,18 @@ test("an unlisted MCP tool is denied only when the config can't say whether it's
   assert.match(at({ CLAUDE_PLUGIN_OPTION_CONFIG_DIR: "own" }), /isn't an absolute path/);
   assert.match(at({ SECOND_READ_CONFIG_DIR: join(scratch, "nowhere") }), /which has no config\.toml/);
   assert.match(at({ SECOND_READ_CONFIG_DIR: join(repo, "src") }), /inside the repository/);
+});
+
+test("a git that fails denies a listed tool's call, and not an unlisted one's", () => {
+  fake.mode("clean");
+  const dir = join(scratch, "broken-git");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "git"), "#!/bin/sh\nexit 69\n", { mode: 0o755 });
+  writeFileSync(join(dir, "config.toml"), TERMS + TRACKER);
+  const path = `${dir}:${env.PATH}`;
+  for (const folder of [{ SECOND_READ_CONFIG_DIR: dir }, { CLAUDE_PLUGIN_OPTION_CONFIG_DIR: dir }]) {
+    const call = (tool_name: string) => hook({ tool_name, tool_input: { body: CLEAN } }, undefined, { ...folder, PATH: path });
+    assert.equal(call("mcp__memory__store").denied, false);
+    assert.match(call("mcp__tracker__issue_write").reason, /the check failed[^]*git config failed/);
+  }
 });
