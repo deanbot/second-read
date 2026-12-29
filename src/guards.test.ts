@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { MACHINE_POSTS, NO_MACHINE_DETAIL } from "./machine-posts.test.ts";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
@@ -765,7 +766,7 @@ test("pre-push checks the name a push gives each branch and tag on the remote", 
   assert.match(mixed.stderr, /push the refs under a new name \(git branch -m, or git tag <new name> <old name>\)/);
 });
 
-test("a name joined with hyphens or slashes is read with spaces for money phrases, and quoted as it is", () => {
+test("a name joined with hyphens or slashes is read with spaces for money and machine phrases, and quoted as it is", () => {
   const dir = installed();
   bareRemote(dir);
   assert.equal(commit(dir, "Start (#11)").status, 0);
@@ -775,6 +776,9 @@ test("a name joined with hyphens or slashes is read with spaces for money phrase
     ["credit-card", 1, "card", "credit-card"],
     ["usage-limits", 1, "usage limit", "usage-limits"],
   ];
+  const machine = push(dir, "origin", "main:fix/slow-12-core-laptop");
+  assert.equal(machine.status, 1);
+  assert.match(machine.stderr, /\n {2}1:10 +machine detail +"12-core-laptop"\n/);
   for (const [branch, column, word, text] of names) {
     const refused = push(dir, "origin", `main:${branch}`);
     assert.equal(refused.status, 1, branch);
@@ -1188,6 +1192,22 @@ test("the gh shim refuses a post with a finding, and never runs gh", () => {
     assert.equal(result.stdout, "");
   }
   assert.ok(!called());
+});
+
+test("the gh shim refuses a detail of the author's machine in a body and in a comment", () => {
+  const { gh, called } = shimSetup();
+  const posts = [["pr", "create", "-t", "Clean", "-b"], ["issue", "comment", "4", "-b"]];
+  for (const post of posts) {
+    for (const [text, detail] of MACHINE_POSTS) {
+      const result = gh([...post, text]);
+      assert.equal(result.status, 1, text);
+      assert.match(result.stderr, new RegExp(`machine detail +"[^"]*${detail}"[^]*drop the number`), text);
+    }
+  }
+  assert.ok(!called());
+  // The fake gh's own exit status.
+  for (const post of posts) assert.equal(gh([...post, NO_MACHINE_DETAIL]).status, 3);
+  assert.ok(called());
 });
 
 test("the gh shim names the title and the body apart", () => {

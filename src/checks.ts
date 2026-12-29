@@ -19,6 +19,7 @@ export type Category =
   | "email"
   | "your email"
   | "money"
+  | "machine detail"
   | "private term";
 
 // Who is running the check, on which machine. The CLI reads it from the OS; tests make it up.
@@ -40,6 +41,8 @@ export interface Rules {
   allowedNames: string[];
   // The user's own allowed_emails, the only ones that can allow one of their own addresses.
   userAllowedEmails: string[];
+  // The user's own allow_machine_details, which switches that check off.
+  allowMachineDetails: boolean;
 }
 
 export interface CheckOptions {
@@ -163,6 +166,109 @@ const MONEY: [string, string][] = [
 const AMOUNT =
   /(?<![\p{L}\p{N}$])(?:\$\s?(?:\d{1,3}(?:,\d{3})+|\d{2,}|\d(?=[.,]\d|\s?(?:k|m|bn)(?![\p{L}])|\s?(?:\/|a |per )))|[€£¥₹]\s?\d)[\d,]*(?:\.\d+)?(?:\s?(?:k|m|bn)(?![\p{L}]))?|(?<![\p{L}\p{N}.])\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|dollars?|euros?|bucks)(?![\p{L}])/gu;
 
+// A hardware detail of the author's machine: its core count, model year, OS version or free disk space. The number
+// alone never counts, since most are a requirement or a CI runner's. All over folded text, one sentence at a time.
+// In these sources a space stands for a run of whitespace and Markdown emphasis.
+function phrase(source: string, flags = "gu"): RegExp {
+  return new RegExp(source.replaceAll(" ", "(?:[\\s*_`]+)"), flags);
+}
+const START = "(?<![\\p{L}\\p{N}.])";
+const END = "(?![\\p{L}\\p{N}])";
+const COUNT =
+  "(?:\\d{1,3}|dual|quad|hexa?|octa?|deca|two|four|six|eight|ten|twelve|fourteen|sixteen|twenty|twenty-four|thirty-two)";
+const YEAR = "(?:(?:early|mid|late)[-\\s]?)?(?:19[89]|20[0-4])\\d(?![\\p{L}\\p{N}]|[-/]\\d)";
+const MAC = "(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro)|mac)";
+const GENERIC = "(?:machine|computer|laptop|desktop|notebook|workstation|pc|box|thinkpad|chromebook)";
+// A word after "machine" or "disk" that makes it describe something else, as in "machine learning" or "disk cache".
+const NOT_NOUN =
+  END + "(?![-\\s](?:learning|code|translation|readable|apps?|applications?|clients?|versions?|releases?|builds?|environments?|" +
+  "os|ports?|users?|names?|types?|images?|plots?|installers?|notifications?|drivers?|cache|formats?|letters?|check|bugs?|" +
+  "vision|science|office|only)(?![\\p{L}\\p{N}]))";
+// One computer, never the plural, which is about any of them.
+const COMPUTER = `(?:${MAC}|${GENERIC})${NOT_NOUN}`;
+// A year before a plain word for a computer is as often another thing's ("the 2024 box office"), so what follows has
+// to end the phrase or go on about the computer.
+const DATED =
+  `(?:${MAC}${NOT_NOUN}|${GENERIC}${END}(?=[\\s*_\`]*(?:$|[^\\p{L}\\p{N}\\s*_\`-]|(?:with|without|that|which|is|was|has|had|having|` +
+  "runs?|ran|running|takes?|took|needs?|needed|hangs?|hung|fails?|failed|crashe[sd]|gets?|got|gives?|gave|and|or|but|as|at|by|" +
+  `for|from|in|it|on|than|the|to|under|when|where|while|will|can|because|since|so|after|before|during)${END})))`;
+// What can stand between "my" or a year and the computer.
+const DESCRIBED =
+  "(?:(?:own|old|older|new|work|home|personal|main|dev|development|local|test|linux|windows|apple|intel|amd|arm|silicon|" +
+  "pro|max|ultra|gaming|(?=[^\\s*_`]{0,15}\\d)[^\\s*_`]{1,31}) ){0,5}";
+// "this box" is as often a checkbox, and "this notebook" a Jupyter one.
+const OWNED_BY =
+  `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this(?! (?:box|notebook))|the (?:local|dev|development|test)|a local)`;
+const OWNER = phrase(
+  `${OWNED_BY} ` +
+    `${DESCRIBED}(?:${COMPUTER}|(?:disk|drive|ssd)${NOT_NOUN})`,
+);
+
+// What can stand between a core count and the rest: "12-core, 32 GB machine", "12-core (24-thread) desktop".
+const BESIDE = "(?: ?\\([^()\\n]{1,30}\\) |,? | ?/ ?)";
+
+// Details that name their computer, so they count with no owner.
+const ON_COMPUTER = [
+  // With a space, "core" may be a plain adjective ("3 core Mac shortcuts"), so less may stand between.
+  `${START}${COUNT}[-‐–]?(?:core|cpu)${BESIDE}(?:(?!(?:on|in|of|the|an?|and|per|for|to|with|is|was)${END})[\\p{L}\\p{N}.'’/-]{1,20} ){0,3}?${COMPUTER}`,
+  `${START}${COUNT} (?:core|cpu)${BESIDE}${DESCRIBED}${COMPUTER}(?! (?:shortcuts?|features?|tests?|files?|settings?|commands?|modules?))`,
+  `${START}${COMPUTER}(?:,? (?:(?:that|which) )?(?:with|has|had|having) (?:only |just |an? )?| ?\\(|, )${COUNT}[-\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
+  `(?:${START}(?:an?|the|one)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${DATED}`,
+  `${OWNED_BY} ${DESCRIBED}${YEAR} ${DESCRIBED}${COMPUTER}`,
+  `${START}${YEAR} ${DESCRIBED}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro))${END}`,
+  `${START}${COMPUTER}(?: ?\\(| from (?:the )?)(?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
+  `${START}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro)),? (?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
+].map((source) => phrase(source));
+
+const SIZE = "\\d[\\d,.]{0,12}\\s?(?:[kmgt]i?b|g|gigs?|gigabytes?|terabytes?|%)";
+const NOT_MEMORY = "(?! (?:of )?(?:ram|memory|vram|heap))";
+// Details that count only in a sentence that names the author's own machine.
+const OWNED = [
+  `${START}${COUNT}[-‐–\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
+  `${START}core count(?: is| was| of|:)? \\d{1,3}${END}`,
+  `${START}(?:is|was|dates)(?: bought| made)? (?:from|in|an?) ${YEAR}`,
+  `${START}(?:mac ?os(?: x)?|os x|darwin|windows|linux|ubuntu|debian|fedora)` +
+    "(?: (?:version|kernel|release|home|pro|big sur|monterey|ventura|sonoma|sequoia|tahoe))* v?\\d+(?:\\.\\d+)*" + END,
+  `${START}${SIZE} (?:of )?(?:disk |storage )?(?:space )?(?:is |was )?(?:free|left|remaining|available)${END}${NOT_MEMORY}`,
+  `${START}free (?:disk )?(?:space )?(?:is |was |of |: ?)?${SIZE}`,
+  `${START}(?:disk|drive|ssd) (?:is |was )?(?:at )?\\d{1,3}\\s?% (?:full|used)${END}`,
+].map((source) => phrase(source));
+
+// A computer that isn't the author's.
+const HOSTED =
+  `(?:(?:ci|github actions)(?: (?:jobs?|builds?|suite|workflows?|pipeline|checks?|tests?))?|runners?|vms?|virtual|containers?|docker|servers?|cloud|hosted|instances?|ec2|aws|gcp|azure)${END}`;
+const HOSTED_INSIDE = phrase(START + HOSTED, "u");
+const HOSTED_BEFORE = phrase(
+  // "In CI, on a" starts the sentence; "passes in CI, on a" may go on to another computer.
+  `(?:^[^\\p{L}\\p{N}]{0,10}(?:in|on) ${HOSTED}, on |${START}${HOSTED}(?:['’]s)?(?: ?[,(:] ?| (?:(?:is|was|has|had|uses|used|gives|gets|on|(?:is|was) on|` +
+    `(?:runs?|ran|running)(?: [\\p{L}\\p{N}'’-]{1,20}){0,3} on) )?))(?:(?:an?|the|only|just) )*${DESCRIBED}$`,
+  "u",
+);
+const HOSTED_AFTER = phrase(
+  `^(?: ?\\((?:(?:an?|the|our|github(?:['’]s)?) )*${HOSTED}\\)|` +
+    ` (?:(?:in|on|from|at|of|as|an?|the|our|github(?:['’]s|-hosted)?|self-hosted|large|small|build|linux|arm|macos|ubuntu) ){0,4}${HOSTED})`,
+  "u",
+);
+// A requirement, or a word for any computer. "needs 40 s on" one isn't: the "on" ends what the requirement is about.
+const REQUIRED_BEFORE = phrase(
+  `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum(?: hardware)?|at least|must|should|ensures?|make sure(?: that)?|check that|compatible with):? ` +
+    "(?:(?!(?:on|in)[\\s*_`])[\\p{L}\\p{N}'’.-]{1,20} ){0,4}(?:(?:run|running) on (?:(?:an?|the) )?)?" +
+    "|(?:supported|works? best|runs? best) on (?:(?:an?|the) )?|(?:any|every|each) " +
+    // A threshold the program checks. Without the "if", "my disk has under 9 GB free" says what the disk has.
+    "|(?:if|when|whenever|unless|until|warns?|refuses?|fails?|stops?) (?:[^\\s*_`]{1,30} ){0,8}" +
+    "(?:(?:less|fewer|more) than|under|below|over|above) |(?:if|when|whenever|unless|until) (?:the local|this) )$",
+  "u",
+);
+const REQUIRED_AFTER = phrase(
+  `^(?:\\+| (?:or|and) (?:more|better|later|newer|above|up|higher|larger|bigger|faster|greater)${END}` +
+    `| (?:(?:is|are) needed|(?:(?:is|are) )?(?:required|recommended|minimum))${END})`,
+  "u",
+);
+
+// Where a sentence ends: its punctuation, a blank line, or the start of a list item, a quote, a heading or a table row.
+// A single line break doesn't end one, since Markdown and commit messages wrap.
+const SENTENCE_END = /[.!?;](?=\s)|\n(?=[^\S\n]*(?:\n|[-*+>#|]|\d+[.)]\s))/g;
+
 const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
 const PATH_TAIL = "[^\\s'\"`<>()\\[\\]{}|,;]*";
@@ -232,7 +338,9 @@ export function check(input: string, options: CheckOptions): Finding[] {
 
   // Private terms and the user's own addresses are never allowed by a repository, wherever they appear. They come
   // first, so the user's address is reported as theirs rather than as an email outside the allowlist.
-  const shown = [...neverAllowed(folded, options), ...outsideAllowed(spans, allowed)];
+  // Nor can a repository allow a detail of the machine.
+  const machine = rules.allowMachineDetails ? [] : machineSpans(folded);
+  const shown = [...neverAllowed(folded, options), ...machine, ...outsideAllowed(spans, allowed)];
 
   return toFindings(input, outermost(shown));
 }
@@ -253,6 +361,49 @@ function termSpans(folded: Folded, terms: string[]): Span[] {
     const re = termPattern(term);
     return re ? foldedSpans(folded, re, "private term") : [];
   });
+}
+
+function machineSpans(folded: Folded): Span[] {
+  const spans: Span[] = [];
+  const read = (from: number, to: number) => {
+    // No detail fits in less, and a text of blank lines has a great many.
+    if (to - from < 5) return;
+    const sentence = folded.text.slice(from, to);
+    const add = (start: number, end: number) => {
+      const [s, e] = originalSpan(folded, from + start, from + end);
+      spans.push({ category: "machine detail", start: s, end: e });
+    };
+    const owners = [...sentence.matchAll(OWNER)].map((m) => [m.index, m.index + m[0].length] as const);
+    // Whether what's around a detail says it's a requirement, or a hosted computer's.
+    const elsewhere = (start: number, end: number) => {
+      const before = sentence.slice(Math.max(0, start - 150), start);
+      const after = sentence.slice(end, end + 100);
+      return (
+        HOSTED_INSIDE.test(sentence.slice(start, end)) || HOSTED_BEFORE.test(before) || HOSTED_AFTER.test(after) ||
+        REQUIRED_BEFORE.test(before) || REQUIRED_AFTER.test(after)
+      );
+    };
+    for (const re of ON_COMPUTER) {
+      for (const m of sentence.matchAll(re)) {
+        const [start, end] = [m.index, m.index + m[0].length];
+        // "my 12-core laptop" is the author's whatever is said about it; "this machine" may be any reader's.
+        if (owners.some(([s, e]) => s < end && start < e && !/^(?:this|the|a)\s/.test(sentence.slice(s, e))) || !elsewhere(start, end)) add(start, end);
+      }
+    }
+    if (owners.length === 0) return;
+    for (const re of OWNED) {
+      for (const m of sentence.matchAll(re)) {
+        if (!elsewhere(m.index, m.index + m[0].length)) add(m.index, m.index + m[0].length);
+      }
+    }
+  };
+  let from = 0;
+  for (const m of folded.text.matchAll(SENTENCE_END)) {
+    read(from, m.index);
+    from = m.index + 1;
+  }
+  read(from, folded.text.length);
+  return spans;
 }
 
 export const MASKED_TERM = "[private term]";

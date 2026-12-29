@@ -44,6 +44,12 @@ So the check has to run **before** a post goes out, and it can't rely on the per
     name, since a repository that names it posts it. The user's own addresses, git's `user.email` unless it's a
     noreply address, are checked whatever a repository allows, even in exempt files; only the user's own file can
     allow one, by naming it exactly;
+  - a hardware detail of the author's machine: its core count, model year, OS version or free disk space. It's found
+    by its wording, never by values read from the OS, since those would refuse a requirement that happens to match
+    and give each machine its own answer. A core count or model year counts on any single computer the text names; an
+    OS version or free space only in a sentence that names the author's own machine. A requirement and a hosted
+    computer (a CI runner, a virtual machine, a container, a server) pass, and so do a chip and memory. Only the
+    user's own file can switch it off (`allow_machine_details`);
   - money and accounts: words for plans, billing, payments, subscriptions, spending and usage limits, and amounts
     of money. These are the most likely to give false alarms in some repositories, so a repository's allowlist
     can switch off single words;
@@ -51,16 +57,16 @@ So the check has to run **before** a post goes out, and it can't rely on the per
 - **Configuration:**
   - the user's file in the platform's config folder (`~/.config/second-read/` where there is no other convention),
     or in the folder `SECOND_READ_CONFIG_DIR` names (the guards and the plugin can each be given another, sections 4
-    and 5): private terms, allowed emails, allowed paths, allowed account
-    and machine names. A repository's own settings can set that variable, and the ones that choose the platform's
-    folder (`XDG_CONFIG_HOME`, `APPDATA`, `HOME`), since Claude Code's checked-in project settings can set any but
-    a few named variables. So whichever variable chose it, the folder must be absolute, outside every git
-    repository (walking up from the folder itself, not from where the check runs), and hold a `config.toml`: a
+    and 5): private terms, allowed emails, allowed paths, allowed account and machine names, and whether machine
+    details are let through. A repository's own settings can set that variable, and the ones that choose the
+    platform's folder (`XDG_CONFIG_HOME`, `APPDATA`, `HOME`), since Claude Code's checked-in project settings can
+    set any but a few named variables. So whichever variable chose it, the folder must be absolute, outside every
+    git repository (walking up from the folder itself, not from where the check runs), and hold a `config.toml`: a
     missing one there would mean no terms, and a folder every machine has, such as `/var/empty`, would switch the
-    term check off. A folder meant to have no terms holds a file without any, which `init` writes. The one
-    exception is the account's own default folder, built from the home folder the OS account names rather than
-    `HOME`, which no repository can choose: there a missing file means no terms yet, and a home folder that's a
-    git repository is fine;
+    term check off. A folder meant to have no terms holds a file without any, which `init` writes. The one exception
+    is the account's own default folder, built from the home folder the OS account names rather than `HOME`, which
+    no repository can choose: there a missing file means no terms yet, and a home folder that's a git repository is
+    fine;
   - `[[term_exceptions]]` and `[[scoped_allow]]` blocks in the user's file let a private term, or emails and paths,
     through to named repositories only. `remotes` globs are matched against each remote's URL reduced to
     `host/owner/repo`, and have to write out some of the owner or repository. An entry applies only when every
