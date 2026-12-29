@@ -157,6 +157,9 @@ switch a whole check off: `allowed_paths` can't take in all of `~` or a temp fol
 that climbs back up to `~` either), and each `allowed_emails` pattern needs a fixed domain (`*@example.com` or
 `*@*.example.com`, not `*@*` or `*@*.com`). Your own file has none of these limits.
 
+A `.second-read.toml` can also list more MCP tools for the Claude Code plugin to check: see
+[other MCP tools](#other-mcp-tools).
+
 A pattern with a fixed domain can still take in a lot, such as `*@*.co.uk`, or `*@gmail.com` and everyone there. So
 your own addresses, each `user.email` git uses where the check runs, are checked whatever a repository allows,
 unless one is a noreply address. Your own file allows one only by naming it exactly, as `git commit -s` needs: a
@@ -384,6 +387,7 @@ It checks:
 - **GitHub tools from MCP servers:** any tool with `github` in its name, in any case, apart from the ones that only
   read (`get_`, `list_`, `search_`, `_read`). Every string it's given is checked, except `owner` and `repo`. A
   file's contents are checked like the lines a push adds, so `exempt_files` applies to them.
+- **Any other MCP tool your config lists:** see [other MCP tools](#other-mcp-tools).
 
 A body can come from a heredoc (`--body "$(cat <<'EOF' … EOF)"`), a here-string, a file, or `cat`, `echo` or
 `printf` piped in. A file the same command writes first, as in `cat > body.md <<'EOF'`, is read from the command,
@@ -511,6 +515,47 @@ Its limits:
   fills in: about two seconds for 200 KB, and ten for 400 KB.
 - **Which commands of a list run isn't followed:** each is read as one that runs.
 
+### Other MCP tools
+
+An issue tracker, a code host or a wiki can post too. List the tools you post through in your own `config.toml`, after
+the file's own keys:
+
+```toml
+[[mcp_tools]]
+match = "tracker/*_write"
+skip_keys = ["project", "id"]
+```
+
+- **`match`** is a glob over `server/tool`, the two parts of the name Claude Code gives the tool: `tracker/issue_write`
+  is `mcp__tracker__issue_write`. A plugin's server is `plugin_<plugin>_<server>`, and a character a name can't have,
+  such as a space or a dot, is `_`. `*` stands for any run of characters within one part, and case doesn't count. A
+  glob made only of wildcards, such as `*/*`, is an error, and so is one that isn't written this way.
+- **`skip_keys`** leaves out arguments by key, spelled exactly, at any depth, with everything under them. When several
+  of your blocks list a tool, a key is left out only if each of them names it.
+
+Every other string the tool is given is checked, nested ones included, and then goes to the model check. That holds for
+a tool that only reads too, so a narrow glob such as `tracker/*_write` keeps the model check from slowing down each
+read. GitHub tools keep their own check, which no block narrows; listing one that only reads adds it.
+
+A listed tool may post anywhere, so only your own `allowed_*` lists apply to it: not those of the repository you're
+working in, nor its `exempt_files`, nor your `term_exceptions` and `scoped_allow`.
+
+A repository's `.second-read.toml` can hold `[[mcp_tools]]` blocks too, which only add tools. `skip_keys` there is an
+error, and its blocks change nothing for a tool yours list.
+
+**Before you add a block,** update second-read everywhere it reads the file: the npm package, which the git hooks and
+the shim run, and the plugin. A version that doesn't know `mcp_tools` refuses every post until it's updated.
+
+**What can deny every MCP call:** the plugin's hook starts on each MCP call, which takes about a tenth of a second, and
+reads the config to see whether the tool is listed. When it can't tell, it denies the call, whichever tool it is:
+
+- your `config.toml` or the repository's `.second-read.toml` can't be opened, isn't valid TOML, or has a mistake in an
+  `[[mcp_tools]]` block. The reason names the file. Fix it: reading and editing files, and commands that don't post,
+  still work. A mistake elsewhere in either file stops only posts and listed tools;
+- the config folder isn't one the check takes: it has no `config.toml`, isn't an absolute path, or is inside a
+  repository. The reason names the setting to fix;
+- the hook can't run, crashes or times out. See [how to get out of that](#when-the-hook-cant-run).
+
 ### The model check
 
 A post the word check passes then goes to a small model, which reads it beside what you typed in the conversation.
@@ -575,8 +620,9 @@ only from your user settings, a `--settings` file and managed settings, so a rep
 over `SECOND_READ_CONFIG_DIR` for the hooks. Left empty, the hooks find your config as everything else does.
 
 The folder has to hold a `config.toml`, and the path has to be absolute or start with `~`. If either is wrong,
-every post is refused until it's fixed, since the hooks would otherwise go on without your terms. Calls that
-don't post aren't affected.
+every post is refused until it's fixed, since the hooks would otherwise go on without your terms. So is every MCP
+call, since the folder is also where [the tools you list](#other-mcp-tools) are. Other calls that don't post aren't
+affected.
 
 The git hooks and the gh shim don't read the option: they run outside Claude Code, which gives it only to the
 plugin. The plugin checks every commit and tag message and gh post a session makes, but what a push adds is the
@@ -588,8 +634,10 @@ The plugin never approves a call. A clean post goes on to Claude Code's usual pe
 `bypassPermissions` mode too: a session run with `--permission-mode bypassPermissions` on Claude Code 2.1.302 had
 its leaking post refused.
 
+### When the hook can't run
+
 If the hook itself fails or times out, the call is denied. A hook that can't run at all, because `node` isn't on
-`PATH` or is older than 22.18, denies every Bash call, not only posts. To get out of that:
+`PATH` or is older than 22.18, denies every Bash call and every MCP call, not only posts. To get out of that:
 
 1. Turn the plugin off, from a terminal:
 
@@ -605,8 +653,8 @@ If the hook itself fails or times out, the call is denied. A hook that can't run
    claude plugin enable second-read@second-read
    ```
 
-If `claude` isn't on the hook's `PATH`, or can't reach the model, the model check refuses every post, but no other
-call. Turn the model check off in `/config` until it can.
+If `claude` isn't on the hook's `PATH`, or can't reach the model, the model check refuses every post and every call of a
+listed MCP tool, but no other call. Turn the model check off in `/config` until it can.
 
 Before Claude Code 2.1.295, the hook's `onFailure` setting is ignored, so a hook that crashes or times out lets the
 call through.
