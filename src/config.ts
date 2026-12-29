@@ -264,6 +264,7 @@ function toolGlobProblem(glob: string): string | undefined {
       `mcp__server__tool name, with "*" for any run of them`
     );
   }
+  if (/^mcp__/i.test(glob)) return `starts with "mcp__", which isn't part of the server's name; leave it out`;
   return /[a-z\d]/i.test(glob) ? undefined : "names no server or tool, only wildcards";
 }
 

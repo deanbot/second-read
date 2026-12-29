@@ -544,14 +544,16 @@ A repository's `.second-read.toml` can hold `[[mcp_tools]]` blocks too, which on
 error, and its blocks change nothing for a tool yours list.
 
 **Before you add a block,** update second-read everywhere it reads the file: the npm package, which the git hooks and
-the shim run, and the plugin. A version that doesn't know `mcp_tools` refuses every post until it's updated.
+the shim run, and the plugin. A version that doesn't know `mcp_tools` refuses every post until it's updated. A block in
+a repository's file does that to everyone who works there with an older version.
 
 **What can deny every MCP call:** the plugin's hook starts on each MCP call, which takes about a tenth of a second, and
 reads the config to see whether the tool is listed. When it can't tell, it denies the call, whichever tool it is:
 
 - your `config.toml` or the repository's `.second-read.toml` can't be opened, isn't valid TOML, or has a mistake in an
   `[[mcp_tools]]` block. The reason names the file. Fix it: reading and editing files, and commands that don't post,
-  still work. A mistake elsewhere in either file stops only posts and listed tools;
+  still work. A mistake elsewhere in your own file stops only posts and listed tools, and one
+  elsewhere in the repository's only posts;
 - the config folder isn't one the check takes: it has no `config.toml`, isn't an absolute path, or is inside a
   repository. The reason names the setting to fix;
 - the hook can't run, crashes or times out. See [how to get out of that](#when-the-hook-cant-run).

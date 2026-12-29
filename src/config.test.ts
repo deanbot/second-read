@@ -458,6 +458,7 @@ test("an mcp_tools glob that takes in every tool, or could match none, is an err
   for (const [globs, message] of [
     [wildcards, /\[\[mcp_tools\]\] block 2: "match" names no server or tool, only wildcards/],
     [malformed, /\[\[mcp_tools\]\] block 2: "match" isn't written as server\/tool/],
+    [["mcp__tracker/*_write", "MCP__tracker/*"], /\[\[mcp_tools\]\] block 2: "match" starts with "mcp__".*leave it out/],
   ] as const) {
     for (const glob of globs) {
       const path = write("mcp-bad/config.toml", mcp('match = "ok/ok"') + mcp(`match = "${glob}"`));
