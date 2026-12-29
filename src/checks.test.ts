@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { check, checkTerms, type Identity, MASKED_TERM, maskedLine, maskTerms, type Rules } from "./checks.ts";
+import { escapeRegExp } from "./normalize.ts";
 
 const identity: Identity = {
   user: "example",
@@ -173,6 +174,39 @@ test("email addresses outside the allowlist", () => {
   );
   assert.deepEqual(found("Someone@Corp.co", { allowedEmails: ["*@corp.co"] }), []);
   assert.deepEqual(found("typescript@7.0.2 and @types/node@22 and node@v22"), []);
+});
+
+test("an allowed_emails entry matches the same addresses as its regular expression", () => {
+  const upTo = (count: number, parts: string[]): string[] =>
+    count === 1 ? parts : [...parts, ...upTo(count - 1, parts).flatMap((rest) => parts.map((p) => p + rest))];
+  const domains = ["@sample.dev", "@*.sample.dev", "@*sample.dev", "@*", "@a@sample.dev", ""];
+  const locals = [...upTo(3, ["a", "B", "*", ".", "?"]), "*a*a*", "*a*b*", "a*b*a", "*.*a*b"];
+  const entries = locals.flatMap((local) => domains.map((domain) => local + domain));
+  const emails = upTo(3, ["a", "B", "."]).flatMap((local) => [`${local}@sample.dev`, `${local}@b.sample.dev`]);
+  const text = emails.join(" ");
+  const wrong: string[] = [];
+  let matched = 0;
+  for (const entry of new Set(entries)) {
+    const re = new RegExp(`^${entry.toLowerCase().split("*").map(escapeRegExp).join("[^@\\s]*")}$`, "u");
+    const expected = emails.filter((email) => !re.test(email.toLowerCase()));
+    matched += emails.length - expected.length;
+    const flagged = found(text, { allowedEmails: [entry] }).map(([, email]) => email);
+    if (flagged.join(" ") !== expected.join(" ")) wrong.push(entry);
+  }
+  assert.deepEqual(wrong.slice(0, 10), []);
+  assert.ok(matched > 500, `${matched} matched`);
+});
+
+test("an allowed_emails entry of many wildcards matches a long address within a time limit", () => {
+  const long = "a".repeat(2000);
+  const start = performance.now();
+  for (const local of ["*a".repeat(50) + "b", "*".repeat(100) + "b", "*aa*a".repeat(50) + "b"]) {
+    const rules = { allowedEmails: [`${local}@sample.dev`] };
+    assert.deepEqual(found(`${long}@sample.dev`, rules), [["email", `${long}@sample.dev`]], local);
+    assert.deepEqual(found(`${long}b@sample.dev`, rules), [], local);
+  }
+  const took = performance.now() - start;
+  assert.ok(took < 2000, `took ${Math.round(took)} ms`);
 });
 
 test("noreply addresses in commit trailers are allowed", () => {

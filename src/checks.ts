@@ -279,7 +279,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   const folded = fold(input);
   const allowedWords = new Set(rules.allowedWords.map((w) => collapse(fold(w).text)));
   const allowedPaths = allowedFolders([...DEFAULT_ALLOWED_PATHS, ...rules.allowedPaths]);
-  const allowedEmails = [...DEFAULT_ALLOWED_EMAILS, ...rules.allowedEmails].map(globPattern);
+  const allowedEmails = [...DEFAULT_ALLOWED_EMAILS, ...rules.allowedEmails];
 
   const spans: Span[] = [];
   // Text that's fine to post: an allowed email or path. A name or word inside it isn't a finding either.
@@ -312,7 +312,7 @@ export function check(input: string, options: CheckOptions): Finding[] {
   for (const m of input.matchAll(EMAIL)) {
     const email = m[0].toLowerCase();
     const span: Span = { category: "email", start: m.index, end: m.index + m[0].length };
-    if (allowedEmails.some((re) => re.test(email))) allowed.push([span.start, span.end]);
+    if (allowedEmails.some((entry) => matchesEmail(entry, email))) allowed.push([span.start, span.end]);
     else spans.push(span);
   }
 
@@ -642,9 +642,28 @@ function allowedFolders(entries: string[]): string[] {
   return entries.flatMap((entry) => canonicalPath(entry).resolved ?? []);
 }
 
-function globPattern(glob: string): RegExp {
-  const source = glob.toLowerCase().split("*").map(escapeRegExp).join("[^@\\s]*");
-  return new RegExp(`^${source}$`, "u");
+// Whether an `allowed_emails` entry takes in an address, given in lower case. "*" is any run of characters on its own
+// side of the "@", which an address has one of.
+function matchesEmail(entry: string, email: string): boolean {
+  const globs = entry.toLowerCase().split("@");
+  const sides = email.split("@");
+  return globs.length === sides.length && globs.every((glob, i) => matchesStars(glob, sides[i]!));
+}
+
+// Matches a glob whose only wildcard is "*". Each piece between two is taken where it's first found, which leaves the
+// most text for the rest, so none is tried again further on and the text is read through once.
+export function matchesStars(glob: string, text: string): boolean {
+  const [first = "", ...pieces] = glob.split("*");
+  const last = pieces.pop();
+  if (last === undefined) return text === first;
+  if (!text.startsWith(first)) return false;
+  let at = first.length;
+  for (const piece of pieces) {
+    const found = text.indexOf(piece, at);
+    if (found < 0) return false;
+    at = found + piece.length;
+  }
+  return text.length - last.length >= at && text.endsWith(last);
 }
 
 function trimSlash(path: string): string {
