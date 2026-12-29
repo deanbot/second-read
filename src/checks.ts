@@ -196,9 +196,11 @@ const DATED =
 const DESCRIBED =
   "(?:(?:own|old|older|new|work|home|personal|main|dev|development|local|test|linux|windows|apple|intel|amd|arm|silicon|" +
   "pro|max|ultra|gaming|(?=[^\\s*_`]{0,15}\\d)[^\\s*_`]{1,31}) ){0,5}";
-// "this box" is as often a checkbox.
+// "this box" is as often a checkbox, and "this notebook" a Jupyter one.
+const OWNED_BY =
+  `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this(?! (?:box|notebook))|the (?:local|dev|development|test)|a local)`;
 const OWNER = phrase(
-  `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this(?! box)|the (?:local|dev|development|test)|a local) ` +
+  `${OWNED_BY} ` +
     `${DESCRIBED}(?:${COMPUTER}|(?:disk|drive|ssd)${NOT_NOUN})`,
 );
 
@@ -211,7 +213,8 @@ const ON_COMPUTER = [
   `${START}${COUNT}[-‐–]?(?:core|cpu)${BESIDE}(?:(?!(?:on|in|of|the|an?|and|per|for|to|with|is|was)${END})[\\p{L}\\p{N}.'’/-]{1,20} ){0,3}?${COMPUTER}`,
   `${START}${COUNT} (?:core|cpu)${BESIDE}${DESCRIBED}${COMPUTER}(?! (?:shortcuts?|features?|tests?|files?|settings?|commands?|modules?))`,
   `${START}${COMPUTER}(?:,? (?:(?:that|which) )?(?:with|has|had|having) (?:only |just |an? )?| ?\\(|, )${COUNT}[-\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
-  `(?:${START}(?:an?|the|one|my|our|this)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${DATED}`,
+  `(?:${START}(?:an?|the|one)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${DATED}`,
+  `${OWNED_BY} ${DESCRIBED}${YEAR} ${DESCRIBED}${COMPUTER}`,
   `${START}${YEAR} ${DESCRIBED}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro))${END}`,
   `${START}${COMPUTER}(?: ?\\(| from (?:the )?)(?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
   `${START}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro)),? (?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
@@ -248,7 +251,7 @@ const HOSTED_AFTER = phrase(
 );
 // A requirement, or a word for any computer. "needs 40 s on" one isn't: the "on" ends what the requirement is about.
 const REQUIRED_BEFORE = phrase(
-  `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum(?: hardware)?|at least|must|should|ensures?|(?:make sure|check)(?: that)?|compatible with):? ` +
+  `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum(?: hardware)?|at least|must|should|ensures?|make sure(?: that)?|check that|compatible with):? ` +
     "(?:(?!(?:on|in)[\\s*_`])[\\p{L}\\p{N}'’.-]{1,20} ){0,4}(?:(?:run|running) on (?:(?:an?|the) )?)?" +
     "|(?:supported|works? best|runs? best) on (?:(?:an?|the) )?|(?:any|every|each) " +
     // A threshold the program checks. Without the "if", "my disk has under 9 GB free" says what the disk has.
