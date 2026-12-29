@@ -25,14 +25,16 @@ import {
   findRepoConfig,
   GUARD_CONFIG_DIR,
   guardConfigDir,
+  loadMcpEntries,
   loadRepoConfig,
   loadUserConfig,
+  matchesTool,
   mergeRules,
   pluginConfigDir,
   USER_FILE,
   USER_FILE_TEMPLATE,
 } from "./config.ts";
-import { bashPosts, firstUnknown, isGithubTool, mcpPosts, type Post } from "./claude.ts";
+import { bashPosts, firstUnknown, isGithubTool, listedPosts, mcpPosts, type Post } from "./claude.ts";
 import { JUDGING, judgeRefusal, modelCheck } from "./judge.ts";
 import { findRealGh, globNames, isShim, parseGh, postNames, postTexts, shimScript } from "./gh.ts";
 import {
@@ -67,7 +69,10 @@ export interface Io {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   cwd: string;
+  // Runs git for the user's addresses, so it's asked only once there's text to check.
   identity: () => Identity;
+  // The home folder, which HOME can set, read without git.
+  home: () => string;
   // The home folder the OS account names, which no environment variable changes, if there is one.
   accountHome: () => string | undefined;
   // How to run this CLI again (the node binary and the script), for the hooks and the shim to call.
@@ -176,13 +181,7 @@ function loadRules(
   to?: () => (string | undefined)[],
 ): { identity: Identity; rules: Rules; terms: string[]; exemptFiles: string[]; checkLocalCommits: boolean } {
   const identity = io.identity();
-  if (userFile !== undefined && !existsSync(userFile.path)) {
-    throw new Error(
-      `${userFile.setting} is ${dirname(userFile.path)}, which has no ${USER_FILE}. Put one there, or ` +
-        `${userFile.clear}, so the check can read your private terms`,
-    );
-  }
-  const user = loadUserConfig(userFile?.path ?? defaultUserFile(io));
+  const user = loadUserConfig(userFilePath(io, userFile));
   const repoPath = cwd === null ? undefined : findRepoConfig(cwd);
   const repo = repoPath === undefined ? undefined : loadRepoConfig(repoPath, user.terms);
   return {
@@ -192,6 +191,17 @@ function loadRules(
     exemptFiles: repo?.exemptFiles ?? [],
     checkLocalCommits: user.checkLocalCommits,
   };
+}
+
+function userFilePath(io: Io, userFile: ChosenFile | undefined): string {
+  if (userFile === undefined) return defaultUserFile(io);
+  if (!existsSync(userFile.path)) {
+    throw new Error(
+      `${userFile.setting} is ${dirname(userFile.path)}, which has no ${USER_FILE}. Put one there, or ` +
+        `${userFile.clear}, so the check can read your private terms`,
+    );
+  }
+  return userFile.path;
 }
 
 function namesFor(io: Io, to: Destination | undefined, cwd = io.cwd): () => (string | undefined)[] {
@@ -392,7 +402,7 @@ interface GuardOutput {
 }
 
 function guardOutput(io: Io): GuardOutput {
-  const dir = guardConfigDir(io.env, io.identity().home);
+  const dir = guardConfigDir(io.env, io.home());
   if (dir === undefined) return { file: undefined, terms: [] };
   // A repository's own settings can set the variable too, so it gets the rules SECOND_READ_CONFIG_DIR has.
   const top = isAccountConfigDir(dir, io.platform, io.accountHome()) ? undefined : insideRepository(dir);
@@ -616,7 +626,8 @@ async function checkShim(
 // goes on as it would have: allowing it would skip the user's own permission prompt.
 //
 // The reason goes into the session, so it never holds one of the user's private terms: not in a finding, a file's
-// name, a quoted command or the model check's answer. The config is read only for a call that posts something.
+// name, a quoted command or the model check's answer. The config is read only for a call that posts something, and for
+// an MCP tool's, to tell whether it lists the tool.
 async function runClaudeHook(io: Io): Promise<number> {
   const failed = (e: unknown) =>
     `second-read: the check failed, so this call was stopped: ${e instanceof Error ? e.message : String(e)}\n` +
@@ -664,7 +675,7 @@ function defaultUserFile(io: Io): string {
 // repository is refused, wherever the check runs from: a config there says whatever that repository wants. The
 // account's own default folder is the exception, since no repository's settings can choose it.
 function ownConfigDir(io: Io): ConfigFolder & { own: boolean } {
-  const folder = configFolder(io.env, io.platform, io.identity().home);
+  const folder = configFolder(io.env, io.platform, io.home());
   const own = isAccountConfigDir(folder.dir, io.platform, io.accountHome());
   const top = own ? undefined : insideRepository(folder.dir);
   if (top !== undefined) {
@@ -686,10 +697,10 @@ function shellQuote(text: string): string {
 }
 
 // The config file the plugin's config_dir option names, if it's set. An option that can't be read is kept as the
-// error, so it stops only the calls that post.
+// error, so it stops only the calls that post, and an MCP tool's, which the file it names may list.
 function claudeUserFile(io: Io): ChosenFile | Error | undefined {
   try {
-    const dir = pluginConfigDir(io.env, io.identity().home);
+    const dir = pluginConfigDir(io.env, io.home());
     if (dir === undefined) return undefined;
     const setting = "second-read's config_dir option";
     return { path: join(dir, USER_FILE), setting, clear: "clear the option in /config or /plugin" };
@@ -707,8 +718,12 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
     const command = (input as { command?: unknown } | undefined)?.command;
     if (typeof command !== "string") throw new Error("the Bash call has no command");
     posts = bashPosts(command, cwd, io.env.HOME || io.env.USERPROFILE || cwd);
-  } else if (typeof tool === "string" && isGithubTool(tool)) {
-    posts = mcpPosts(tool, input, cwd);
+  } else if (typeof tool === "string" && tool.startsWith("mcp__")) {
+    if (isGithubTool(tool)) posts = mcpPosts(tool, input, cwd);
+    if (posts.length === 0) {
+      const skipKeys = listedSkipKeys(io, tool, cwd, userFile);
+      if (skipKeys !== undefined) posts = listedPosts(tool, input, cwd, skipKeys);
+    }
   }
   if (posts.length === 0) return undefined;
   if (userFile instanceof Error) throw userFile;
@@ -840,6 +855,18 @@ function claudeRefusal(io: Io, call: unknown, userFile: ChosenFile | Error | und
     quote,
     ...(typeof promptId === "string" ? { promptId } : {}),
   });
+}
+
+// The argument keys to leave out for an MCP tool the user's config or the repository's lists, or undefined for one
+// neither does. A config that can't be read throws, which denies the call: it may list the tool. Where the user's own
+// blocks list a tool, a key is left out only when each that does names it, and the repository's have no say.
+function listedSkipKeys(io: Io, tool: string, cwd: string, userFile: ChosenFile | Error | undefined): string[] | undefined {
+  if (userFile instanceof Error) throw userFile;
+  const listing = (path: string, own: boolean) => loadMcpEntries(path, own).filter((e) => matchesTool(e.match, tool));
+  const [first, ...others] = listing(userFilePath(io, userFile), true);
+  if (first !== undefined) return first.skipKeys.filter((key) => others.every((e) => e.skipKeys.includes(key)));
+  const repoPath = findRepoConfig(cwd);
+  return repoPath !== undefined && listing(repoPath, false).length > 0 ? [] : undefined;
 }
 
 function runInit(io: Io): number {

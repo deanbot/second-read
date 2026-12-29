@@ -52,6 +52,7 @@ process.exitCode = await main({
   platform: process.platform,
   cwd: process.cwd(),
   identity: systemIdentity,
+  home: homedir,
   accountHome,
   command: [process.execPath, fileURLToPath(import.meta.url)],
   readStdin,

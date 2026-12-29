@@ -1,5 +1,5 @@
 // What a Claude Code tool call would post: the text of gh and git commands run through Bash, and the text of a
-// GitHub tool from an MCP server.
+// GitHub tool from an MCP server, or one the config lists.
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { KIND_NAMES, type Kind } from "./checks.ts";
@@ -1712,6 +1712,16 @@ export function mcpPosts(toolName: string, input: unknown, cwd: string): Post[] 
   return posts;
 }
 
+// Every string a tool the config lists is given, but under the keys it leaves out. A listed tool is checked whatever its
+// name says it does. Nothing says surely where it posts, so no exception for a named repository applies, and no
+// repository's allowlist, the one worked in included. An object with a path and content may be a page, so it isn't read
+// as a repository's file, which could be exempt.
+export function listedPosts(toolName: string, input: unknown, cwd: string, skipKeys: string[]): Post[] {
+  const tool = toolName.slice(toolName.lastIndexOf("__") + 2);
+  const kind = toolKind(tool);
+  return leaves(input, "", new Set(skipKeys)).map(([path, text]) => ({ where: `${path} of ${tool}`, kind, text, cwd, unsure: true }));
+}
+
 function toolKind(tool: string): Kind {
   if (/comment/.test(tool)) return "comment";
   if (/review/.test(tool)) return "review";
@@ -1721,13 +1731,13 @@ function toolKind(tool: string): Kind {
   return "comment";
 }
 
-// The JSON string values in a request body, each with its path.
-function leaves(value: unknown, path = ""): [string, string][] {
+// The JSON string values in a request body or a tool's input, each with its path, but for those under a skipped key.
+function leaves(value: unknown, path = "", skip = DESTINATION_KEYS): [string, string][] {
   if (typeof value === "string") return [[path || "the text", value]];
-  if (Array.isArray(value)) return value.flatMap((v, i) => leaves(v, `${path}[${i}]`));
+  if (Array.isArray(value)) return value.flatMap((v, i) => leaves(v, `${path}[${i}]`, skip));
   if (value === null || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([key, v]) =>
-    DESTINATION_KEYS.has(key) ? [] : leaves(v, path ? `${path}.${key}` : key),
+    skip.has(key) ? [] : leaves(v, path ? `${path}.${key}` : key, skip),
   );
 }
 

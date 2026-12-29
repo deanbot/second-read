@@ -77,11 +77,12 @@ So the check has to run **before** a post goes out, and it can't rely on the per
     remote, a local one, a URL that can't be read, or a post whose repository isn't clear means no exception. An
     exception covers all its term matches, and an excepted term is still masked in a report. An error in a block gives
     its number or line, never a name, term or glob written there;
-  - a repository's `.second-read.toml`: an allowlist only, never private terms. Anyone with write access can change
-    it, so an entry that switches a whole check off is an error, and `pre-push` refuses a change to it until the
-    new version's blob id, or the id of the commit that deletes it, is given. Its `exempt_files` globs name files
-    whose added lines `pre-push` checks for private terms only, such as the repository's tests; a glob that takes
-    in nearly every file is an error. Messages, tags and posts are still checked in full;
+  - `[[mcp_tools]]` blocks, in either file, list more MCP tools for the Claude Code plugin to check (section 5);
+  - a repository's `.second-read.toml`: an allowlist and `mcp_tools` only, never private terms. Anyone with write
+    access can change it, so an entry that switches a whole check off is an error, and `pre-push` refuses a change
+    to it until the new version's blob id, or the id of the commit that deletes it, is given. Its `exempt_files`
+    globs name files whose added lines `pre-push` checks for private terms only, such as the repository's tests; a
+    glob that takes in nearly every file is an error. Messages, tags and posts are still checked in full;
   - `second-read init` writes the user's file with comments and no terms, and says how to add them.
 - **Runtime:** TypeScript on Node 22, zero runtime dependencies, published as one npm package. It must start fast
   enough to run on every commit.
@@ -133,16 +134,23 @@ These catch every agent that posts through `git` and `gh`, and the user too.
 What the guards can't see: an agent that posts through its own GitHub tool, or text it shapes before calling `gh`.
 
 - **Claude Code:** a plugin with a hook on tool calls. It runs the core on Bash commands that post, and on GitHub
-  tool calls from MCP servers. It adds a model-judged check, using what Claude Code's hooks offer at the time it
-  is built. The check's main target is **private dialog**: what the user told the agent in conversation,
-  quoted or paraphrased. That covers their reasons, feelings, frustrations, preferences, money and life outside
-  the work. A post says what changed, not why the user personally decided it, unless that reason is about the work.
-  The check also looks for other paraphrased details: a description of the user's machine, home, accounts or
-  private projects.
+  tool calls from MCP servers, and on the MCP tools the config lists. It adds a model-judged check, using what
+  Claude Code's hooks offer at the time it is built. The check's main target is **private dialog**: what the user
+  told the agent in conversation, quoted or paraphrased. That covers their reasons, feelings, frustrations,
+  preferences, money and life outside the work. A post says what changed, not why the user personally decided it,
+  unless that reason is about the work. The check also looks for other paraphrased details: a description of the
+  user's machine, home, accounts or private projects.
   - **How it runs:** the plugin's command hook runs it only on a call whose posts the word check passes, so other
     calls never wait on a model. A prompt hook can't see the conversation, and an agent hook is experimental, with
     no documented behaviour on failure. The hook runs `claude -p` with no tools, MCP servers or hooks, from an
     empty folder, and asks for a verdict that fits a JSON schema.
+  - **Listed MCP tools:** `[[mcp_tools]]` blocks add tools by a `server/tool` glob, whose only wildcard is `*`. A
+    listed tool has every string checked, whatever its name, but for the user's `skip_keys`. Nothing says surely where
+    it posts, so it gets only the user's own allowlists: no scoped exception, no repository's allowlist and no exempt
+    file. A repository's blocks can only add tools, so `skip_keys` there is an error. The hook's matcher takes in every
+    MCP tool, since one made from the user's file couldn't follow the repository a session works in, and an unlisted
+    tool returns at once. The cost is a hook start per MCP call, and that a hook that can't run, or a config that can't
+    say whether a tool is listed, denies every MCP call. A mistake elsewhere in a file that can still be read doesn't.
   - **What it reads:** the text turns the user typed, from the session's transcript, newest first up to 60,000
     characters, and each text the call posts apart from file contents, which are code. Both are given as JSON, as
     data. Each text is labelled with where it goes and nothing that stays on the machine: no body file's path,
