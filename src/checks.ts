@@ -178,19 +178,28 @@ const COUNT =
   "(?:\\d{1,3}|dual|quad|hexa?|octa?|deca|two|four|six|eight|ten|twelve|fourteen|sixteen|twenty|twenty-four|thirty-two)";
 const YEAR = "(?:(?:early|mid|late)[-\\s]?)?(?:19[89]|20[0-4])\\d(?![\\p{L}\\p{N}]|[-/]\\d)";
 const MAC = "(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro)|mac)";
-// One computer, never the plural, which is about any of them, and not a word that only starts like one.
-const COMPUTER =
-  `(?:${MAC}|machine|computer|laptop|desktop|workstation|pc|box|thinkpad|chromebook)${END}` +
-  "(?![-\\s](?:learning|code|translation|readable|apps?|applications?|clients?|versions?|releases?|builds?|environments?|" +
-  "os|ports?|users?|names?|types?|images?|plots?)(?![\\p{L}\\p{N}]))";
+const GENERIC = "(?:machine|computer|laptop|desktop|notebook|workstation|pc|box|thinkpad|chromebook)";
+// A word after "machine" or "disk" that makes it describe something else, as in "machine learning" or "disk cache".
+const NOT_NOUN =
+  END + "(?![-\\s](?:learning|code|translation|readable|apps?|applications?|clients?|versions?|releases?|builds?|environments?|" +
+  "os|ports?|users?|names?|types?|images?|plots?|installers?|notifications?|drivers?|cache|formats?|letters?|check|bugs?|" +
+  "vision|science|office|only)(?![\\p{L}\\p{N}]))";
+// One computer, never the plural, which is about any of them.
+const COMPUTER = `(?:${MAC}|${GENERIC})${NOT_NOUN}`;
+// A year before a plain word for a computer is as often another thing's ("the 2024 box office"), so what follows has
+// to end the phrase or go on about the computer.
+const DATED =
+  `(?:${MAC}${NOT_NOUN}|${GENERIC}${END}(?=[\\s*_\`]*(?:$|[^\\p{L}\\p{N}\\s*_\`-]|(?:with|without|that|which|is|was|has|had|having|` +
+  "runs?|ran|running|takes?|took|needs?|needed|hangs?|hung|fails?|failed|crashe[sd]|gets?|got|gives?|gave|and|or|but|as|at|by|" +
+  `for|from|in|it|on|than|the|to|under|when|where|while|will|can|because|since|so|after|before|during)${END})))`;
 // What can stand between "my" or a year and the computer.
 const DESCRIBED =
   "(?:(?:own|old|older|new|work|home|personal|main|dev|development|local|test|linux|windows|apple|intel|amd|arm|silicon|" +
-  "pro|max|ultra|gaming|[^\\s*_`]{0,15}\\d[^\\s*_`]{0,15}) ){0,5}";
+  "pro|max|ultra|gaming|(?=[^\\s*_`]{0,15}\\d)[^\\s*_`]{1,31}) ){0,5}";
 // "this box" is as often a checkbox.
 const OWNER = phrase(
   `${START}(?:my|our|(?:author|maintainer|reviewer)['’]s|this(?! box)|the (?:local|dev|development|test)|a local) ` +
-    `${DESCRIBED}(?:${COMPUTER}|(?:disk|drive|ssd)${END})`,
+    `${DESCRIBED}(?:${COMPUTER}|(?:disk|drive|ssd)${NOT_NOUN})`,
 );
 
 // What can stand between a core count and the rest: "12-core, 32 GB machine", "12-core (24-thread) desktop".
@@ -202,8 +211,8 @@ const ON_COMPUTER = [
   `${START}${COUNT}[-‐–]?(?:core|cpu)${BESIDE}(?:(?!(?:on|in|of|the|an?|and|per|for|to|with|is|was)${END})[\\p{L}\\p{N}.'’/-]{1,20} ){0,3}?${COMPUTER}`,
   `${START}${COUNT} (?:core|cpu)${BESIDE}${DESCRIBED}${COMPUTER}(?! (?:shortcuts?|features?|tests?|files?|settings?|commands?|modules?))`,
   `${START}${COMPUTER}(?:,? (?:(?:that|which) )?(?:with|has|had|having) (?:only |just |an? )?| ?\\(|, )${COUNT}[-\\s](?:[\\p{L}]{1,12} )?(?:cores?|cpus?)${END}`,
-  `(?:${START}(?:an?|the|one|my|our|this)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${COMPUTER}`,
-  `${START}${YEAR} ${DESCRIBED}(?:macbook|imac|mac (?:mini|studio|pro))${END}`,
+  `(?:${START}(?:an?|the|one|my|our|this)|(?<=\\p{L})['’]s) ${DESCRIBED}${YEAR} ${DESCRIBED}${DATED}`,
+  `${START}${YEAR} ${DESCRIBED}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro))${END}`,
   `${START}${COMPUTER}(?: ?\\(| from (?:the )?)(?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
   `${START}(?:macbook(?: pro| air)?|imac(?: pro)?|mac (?:mini|studio|pro)),? (?:\\d\\d[-\\s]?inch,? )?${YEAR}`,
 ].map((source) => phrase(source));
@@ -224,11 +233,12 @@ const OWNED = [
 
 // A computer that isn't the author's.
 const HOSTED =
-  `(?:ci|runners?|vms?|virtual|containers?|docker|servers?|cloud|hosted|instances?|ec2|aws|gcp|azure)${END}`;
+  `(?:(?:ci|github actions)(?: (?:jobs?|builds?|suite|workflows?|pipeline|checks?|tests?))?|runners?|vms?|virtual|containers?|docker|servers?|cloud|hosted|instances?|ec2|aws|gcp|azure)${END}`;
 const HOSTED_INSIDE = phrase(START + HOSTED, "u");
 const HOSTED_BEFORE = phrase(
-  `${START}${HOSTED}(?:['’]s)?(?: ?[,(:] ?| (?:(?:is|was|has|had|uses|used|gives|gets|on|(?:is|was) on|` +
-    `(?:runs?|ran|running)(?: [\\p{L}\\p{N}'’-]{1,20}){0,3} on) )?)(?:(?:an?|the|only|just) )*${DESCRIBED}$`,
+  // "In CI, on a" starts the sentence; "passes in CI, on a" may go on to another computer.
+  `(?:^[^\\p{L}\\p{N}]{0,10}(?:in|on) ${HOSTED}, on |${START}${HOSTED}(?:['’]s)?(?: ?[,(:] ?| (?:(?:is|was|has|had|uses|used|gives|gets|on|(?:is|was) on|` +
+    `(?:runs?|ran|running)(?: [\\p{L}\\p{N}'’-]{1,20}){0,3} on) )?))(?:(?:an?|the|only|just) )*${DESCRIBED}$`,
   "u",
 );
 const HOSTED_AFTER = phrase(
@@ -238,12 +248,12 @@ const HOSTED_AFTER = phrase(
 );
 // A requirement, or a word for any computer. "needs 40 s on" one isn't: the "on" ends what the requirement is about.
 const REQUIRED_BEFORE = phrase(
-  `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum|at least|must|should):? ` +
+  `${START}(?:(?:needs?|requires?|requiring|required|requirements?|recommends?|recommended|supports?|supporting|minimum(?: hardware)?|at least|must|should|ensures?|(?:make sure|check)(?: that)?|compatible with):? ` +
     "(?:(?!(?:on|in)[\\s*_`])[\\p{L}\\p{N}'’.-]{1,20} ){0,4}(?:(?:run|running) on (?:(?:an?|the) )?)?" +
-    "|supported on (?:(?:an?|the) )?|(?:any|every|each) " +
+    "|(?:supported|works? best|runs? best) on (?:(?:an?|the) )?|(?:any|every|each) " +
     // A threshold the program checks. Without the "if", "my disk has under 9 GB free" says what the disk has.
     "|(?:if|when|whenever|unless|until|warns?|refuses?|fails?|stops?) (?:[^\\s*_`]{1,30} ){0,8}" +
-    "(?:(?:less|fewer|more) than|under|below|over|above) )$",
+    "(?:(?:less|fewer|more) than|under|below|over|above) |(?:if|when|whenever|unless|until) (?:the local|this) )$",
   "u",
 );
 const REQUIRED_AFTER = phrase(
@@ -373,8 +383,8 @@ function machineSpans(folded: Folded): Span[] {
     for (const re of ON_COMPUTER) {
       for (const m of sentence.matchAll(re)) {
         const [start, end] = [m.index, m.index + m[0].length];
-        // "my 12-core laptop" is the author's whatever is said about it.
-        if (owners.some(([s, e]) => s < end && start < e) || !elsewhere(start, end)) add(start, end);
+        // "my 12-core laptop" is the author's whatever is said about it; "this machine" may be any reader's.
+        if (owners.some(([s, e]) => s < end && start < e && !/^(?:this|the|a)\s/.test(sentence.slice(s, e))) || !elsewhere(start, end)) add(start, end);
       }
     }
     if (owners.length === 0) return;

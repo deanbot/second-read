@@ -140,21 +140,22 @@ A detail of your machine is found by how it's written, never by reading your mac
 
 - **A core count or a model year** counts on a computer the text names, such as a laptop or a Mac, whoever's it is.
 - **An OS version or free disk space** counts only in a sentence that names your machine: `my`, `our`, `this`,
-  `the local`, `the author's`, `the maintainer's` or `the reviewer's`, then a word for a computer or a disk.
+  `the local`, `the author's`, `the maintainer's` or `the reviewer's`, then a word for a computer or a disk. Naming
+  the machine in one sentence or list item doesn't carry into the next.
 - **A requirement and a hosted computer pass:** what something needs, supports or is recommended for, a CI runner, a
   virtual machine, a container, a server or a cloud instance.
 
 So it also refuses an example that names a computer by its core count, or a bug seen on one model year. It misses an OS
-version with no word for whose machine it is, since that reads the same as what a release was tested on, and a core
-count beside words for a server or a CI runner. To rewrite one, drop the number, or name only the chip and memory of
+version with none of those words, since that reads the same as what a release was tested on, and a core count beside
+words for a server, a container or a CI runner. To rewrite one, drop the number, or name only the chip and memory of
 what you measured. `allow_machine_details = true` in your own file switches this check off; `allowed_words` doesn't.
 
 A repository can check in a `.second-read.toml` with the same `allowed_*` keys, but for `allowed_names`: naming
-your machine there would post it. `allow_machine_details` there is an error too. It can't hold `terms`, and it's an error if it names one of your private terms.
-Since anyone who can change the repository can change it, it also can't switch a whole check off: `allowed_paths`
-can't take in all of `~` or a temp folder (with `..` resolved, so not a path that climbs back up to `~` either), and
-each `allowed_emails` pattern needs a fixed domain (`*@example.com` or `*@*.example.com`, not `*@*` or `*@*.com`).
-Your own file has none of these limits.
+your machine there would post it. `allow_machine_details` there is an error too. It can't hold `terms`, and it's an
+error if it names one of your private terms. Since anyone who can change the repository can change it, it also can't
+switch a whole check off: `allowed_paths` can't take in all of `~` or a temp folder (with `..` resolved, so not a path
+that climbs back up to `~` either), and each `allowed_emails` pattern needs a fixed domain (`*@example.com` or
+`*@*.example.com`, not `*@*` or `*@*.com`). Your own file has none of these limits.
 
 A pattern with a fixed domain can still take in a lot, such as `*@*.co.uk`, or `*@gmail.com` and everyone there. So
 your own addresses, each `user.email` git uses where the check runs, are checked whatever a repository allows,

@@ -309,7 +309,7 @@ const MACHINE_DETAILS: [string, string[]][] = [
       "Passes in CI but hangs on a 12-core machine", "The test needs 40 s on a 12-core machine",
       "The machine has 12 cores.", "my laptop has 12 cores", "my laptop, an M2 Pro with 12 cores", "On my laptop (12 cores) it hangs",
       "a **12-core** machine", "a 12‑core machine", "an eight-core Mac", "a 12 core MacBook Pro",
-      "a 12-core M2 Pro machine", "the author's machine has 12 CPUs", "a 12-CPU workstation", "a laptop with a 12-core CPU", "on a machine that has 12 cores",
+      "a 12-core M2 Pro machine", "the author's machine has 12 CPUs", "a 12-CPU workstation", "a 12-core notebook", "Passes in CI, on a 12-core machine it hangs", "The server tests took 40 s on a 12-core machine", "a laptop with a 12-core CPU", "on a machine that has 12 cores",
       "on a 12-core, 32 GB machine", "a 12-core/32 GB laptop", "a 12-core (24-thread) desktop",
       "my laptop's core count is 12", "8 threads on an 8-core machine", "Server start takes 4 s on a 12-core machine",
       "> timed on a\n> 12-core machine", "my 12-core laptop is required",
@@ -318,7 +318,7 @@ const MACHINE_DETAILS: [string, string[]][] = [
   [
     "model year",
     [
-      "measured on a 2019 MacBook Pro", "the author's 2019 iMac", "on a mid-2015 iMac", "The bench needs my 2019 iMac.", "Timed on 2019 MacBook Pro", "MacBook Pro (16-inch, 2021)",
+      "measured on a 2019 MacBook Pro", "the author's 2019 iMac", "on a mid-2015 iMac", "Timed on a 2019 laptop under load", "a 2019 machine took 40 s", "Timed on a 2019 notebook", "The bench needs my 2019 iMac.", "Timed on 2019 MacBook Pro", "MacBook Pro (16-inch, 2021)",
       "MacBook Air 2020", "a 2021 M1 Max laptop", "a laptop from 2019", "my laptop is from 2019",
       "Mac mini, late 2018",
     ],
@@ -333,7 +333,7 @@ const MACHINE_DETAILS: [string, string[]][] = [
   [
     "free disk space",
     [
-      "my disk has 9 GB free", "my disk has under 9 GB free", "this machine has 9 GB left", "the author's disk is 95% full",
+      "my disk has 9 GB free", "my disk has under 9 GB free", "It fails when my disk is 95% full", "this machine has 9 GB left", "the author's disk is 95% full",
       "my laptop has only 9 GB of free disk space", "this Mac: free disk space is 9 GB",
       "my machine is down to 9GB of disk space available",
     ],
@@ -362,7 +362,19 @@ test("a requirement, a hosted computer, a chip and memory, and a word for any co
     "supports the 2019 MacBook Pro", "the 2024 machine learning course", "On 12 March 2024 machine tests broke",
     "In 2024 laptop sales fell", "any 8-core machine", "Moves 4 core files into desktop", "Adds 3 core Mac shortcuts", "the two core desktop features",
     "Refuses to start when the local disk has less than 2 GB free", "Warns if this machine has under 2 GB free",
-    "Tick this box if you use Windows 11", "on 8-core machines", "uses 4 cores on a machine under load",
+    "Tick this box if you use Windows 11",
+    "A 2019 MacBook Pro is required", "Works on the 2019 MacBook Pro or later", "The 2020 MacBook Air and newer",
+    "Works on the 2019 iMac or later", "The CI job runs on a 4-core machine", "The CI job gets a 4-core machine",
+    "In CI, on a 4-core machine, it takes 3 min", "a 4-core GitHub Actions machine",
+    "a 4-core machine (GitHub Actions)", "GitHub Actions runs on a 4-core machine",
+    "Make sure this machine has 10 GB free", "Ensure this machine has 10 GB free",
+    "Make sure this machine has 8 cores", "Check that the local disk has 10 GB free",
+    "stops when the local disk is 95% full", "warns if the local disk is 95% full",
+    "Minimum hardware: 4-core machine", "Works best on an 8-core machine", "Compatible with the 2019 MacBook Pro",
+    "the 2022 computer vision model", "The 2023 Computer Science curriculum", "the 2024 box office",
+    "the 2020 desktop redesign", "our PC installer targets Windows 11",
+    "our desktop notifications fail on Windows 11", "this Mac-only API arrived in macOS 14",
+    "this SSD driver broke in Linux 6.1", "a local disk cache keeps 2 GB free", "on 8-core machines", "uses 4 cores on a machine under load",
     "my machine had 2 GB of memory left", "my machine had 2 GB free memory", "It fails on my machine\n> tested on macOS 14", "my laptop has 32 GB", "our CI machine has 4 cores",
     "This change makes the machine faster, with macOS 14 support", "This core change uses 4 cores",
     "Fixes the core module (#12) on this machine", "12 core contributors met", "the 2024 Mac app release",
@@ -370,6 +382,15 @@ test("a requirement, a hosted computer, a chip and memory, and a word for any co
   ]) {
     assert.deepEqual(found(text), [], text);
   }
+});
+
+test("long runs of numbers are read quickly", () => {
+  const numbers = Array(5).fill("1234567890123456").join(" ");
+  const text = `the ${numbers} 2019 ${numbers} end\n`.repeat(300);
+  const started = performance.now();
+  assert.deepEqual(found(text), []);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `took ${elapsed.toFixed(0)} ms`);
 });
 
 test("a machine detail is reported as written, and only the user's own setting lets one through", () => {
