@@ -343,7 +343,8 @@ test("an exempt glob of many wildcards matches a long path within a time limit",
   const folders = "a/".repeat(1000);
   const cases: [string, string][] = [
     ["*a".repeat(50) + "b", name],
-    ["*".repeat(100) + "b", name],
+    ["*".repeat(100_000) + "b", name],
+    ["**/".repeat(100_000) + "b", folders],
     ["**/a/".repeat(50) + "b", folders],
     ["**/*a*/".repeat(30) + "b", folders],
   ];

@@ -303,11 +303,13 @@ export function exemptMatcher(globs: string[]): (file: string) => boolean {
 // "**" for the rest of the path. "**" is one only as a whole segment; elsewhere it's "*" twice.
 function globSteps(glob: string): string[] {
   const segments = globSegments(glob);
-  return segments.flatMap((segment, i) => {
+  const steps = segments.flatMap((segment, i) => {
     const last = i === segments.length - 1;
     if (segment === "**") return [last ? "**" : "**/"];
     return last ? [...segment] : [...segment, "/"];
   });
+  // "*" or "**/" twice in a row takes in what one does.
+  return steps.filter((step, i) => step !== steps[i - 1] || (step !== "*" && step !== "**/"));
 }
 
 // Whether the steps take in the whole path, given as its characters. `ends` holds every place in the path the steps so
