@@ -43,6 +43,7 @@ async function run(
     platform: "linux",
     cwd: options.cwd ?? repo,
     identity: () => ({ user: "example", home, host: "example-box", tempDirs: [], emails: [] }),
+    home: () => home,
     accountHome: () => options.accountHome,
     command: ["node", "cli.js"],
     readStdin: async () => Buffer.from(stdin),
@@ -152,6 +153,7 @@ test("a failure reading stdin exits 2", async () => {
     platform: "linux",
     cwd: scratch,
     identity: () => ({ user: "example", home: "/home/example", host: "example-box", tempDirs: [], emails: [] }),
+    home: () => "/home/example",
     accountHome: () => undefined,
     command: ["node", "cli.js"],
     readStdin: async () => {
@@ -173,6 +175,7 @@ test("the gh shim reads no stdin from a terminal for a gist with no files, as gh
     platform: "linux",
     cwd: scratch,
     identity: () => ({ user: "example", home: "/home/example", host: "example-box", tempDirs: [], emails: [] }),
+    home: () => "/home/example",
     accountHome: () => undefined,
     command: ["node", "cli.js"],
     readStdin: async () => {

@@ -651,8 +651,8 @@ function matchesEmail(entry: string, email: string): boolean {
 }
 
 // Matches a glob whose only wildcard is "*". Each piece between two is taken where it's first found, which leaves the
-// most text for the rest, so none is tried again further on.
-function matchesStars(glob: string, text: string): boolean {
+// most text for the rest, so none is tried again further on and the text is read through once.
+export function matchesStars(glob: string, text: string): boolean {
   const [first = "", ...pieces] = glob.split("*");
   const last = pieces.pop();
   if (last === undefined) return text === first;

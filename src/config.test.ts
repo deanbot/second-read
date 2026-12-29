@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { matchesStars } from "./checks.ts";
 import {
   ConfigError,
   configFolder,
@@ -10,8 +11,10 @@ import {
   findRepoConfig,
   insideRepository,
   isAccountConfigDir,
+  loadMcpEntries,
   loadRepoConfig,
   loadUserConfig,
+  matchesTool,
   mergeRules,
   pluginConfigDir,
   USER_FILE_TEMPLATE,
@@ -179,7 +182,9 @@ test("the init template parses, and has no terms", () => {
 test("the template's commented blocks parse once uncommented, as its last keys", () => {
   const [head, blocks] = USER_FILE_TEMPLATE.split("# [[term_exceptions]]");
   const text = head!.replace("terms = [", 'terms = [\n"example-private-project"') + ("# [[term_exceptions]]" + blocks).replace(/^# ?/gm, "");
-  assert.equal(loadUserConfig(write("template-blocks/config.toml", text)).scopes.length, 2);
+  const path = write("template-blocks/config.toml", text);
+  assert.equal(loadUserConfig(path).scopes.length, 2);
+  assert.deepEqual(loadMcpEntries(path, true), [{ match: "tracker/*_write", skipKeys: ["project", "id"] }]);
 });
 
 test("a user file with an unknown key, a wrong type or bad syntax is an error", () => {
@@ -469,4 +474,107 @@ test("either block in a repository's file is an error, and so is any other", () 
   for (const text of ["[[allowed_words]]\n", "[[exempt_files]]\n", "[[other]]\n"]) {
     assert.throws(() => loadRepoConfig(write("repo-scoped/.second-read.toml", text), []), ConfigError, text);
   }
+});
+
+const mcp = (lines: string) => `[[mcp_tools]]\n${lines}\n`;
+
+test("mcp_tools lists tools in either file, and only the user's own can leave out argument keys", () => {
+  const user = write("mcp/config.toml", mcp('match = "tracker/*_write"\nskip_keys = ["project", "id"]') + mcp('match = "wiki/*"'));
+  loadUserConfig(user);
+  assert.deepEqual(loadMcpEntries(user, true), [
+    { match: "tracker/*_write", skipKeys: ["project", "id"] },
+    { match: "wiki/*", skipKeys: [] },
+  ]);
+  const repo = write("mcp-repo/.second-read.toml", mcp('match = "tracker/*_write"'));
+  loadRepoConfig(repo, []);
+  assert.deepEqual(loadMcpEntries(repo, false), [{ match: "tracker/*_write", skipKeys: [] }]);
+  assert.deepEqual(loadMcpEntries(join(scratch, "missing", "config.toml"), true), []);
+  for (const keys of ['["id"]', "[]"]) {
+    const skips = write("mcp-repo/.second-read.toml", mcp(`match = "tracker/*_write"\nskip_keys = ${keys}`));
+    for (const load of [() => loadRepoConfig(skips, []), () => loadMcpEntries(skips, false)]) {
+      assert.throws(load, /\[\[mcp_tools\]\] block 1: skip_keys belongs in your own config file/, keys);
+    }
+  }
+});
+
+test("mcp_tools can be read from a file with a mistake elsewhere, but not from one that isn't TOML", () => {
+  const block = mcp('match = "wiki/*"');
+  const mistake = write("mcp-mistake/config.toml", `[[term_exceptions]]\nterm = "x"\n${block}`);
+  assert.throws(() => loadUserConfig(mistake), ConfigError);
+  assert.equal(loadMcpEntries(mistake, true).length, 1);
+  const broken = write("mcp-mistake/broken.toml", `terms = [\n${block}`);
+  assert.throws(() => loadMcpEntries(broken, true), ConfigError);
+});
+
+test("an mcp_tools glob that takes in every tool, or could match none, is an error in either file that doesn't quote it", () => {
+  const wildcards = ["*/*", "*/*_*", "*-*/*", "_/-"];
+  const malformed = [
+    "", "*", "**", "/", "tracker", "tracker/", "/write", "tracker/**", "**/write", "tracker/a/b", "tracker/?_write",
+    "tracker/a b", "tracker.example/write", "tracker/[a]", "tracker/write\\n",
+  ];
+  for (const [globs, message] of [
+    [wildcards, /\[\[mcp_tools\]\] block 2: "match" names no server or tool, only wildcards/],
+    [malformed, /\[\[mcp_tools\]\] block 2: "match" isn't written as server\/tool/],
+    [["mcp__tracker/*_write", "MCP__tracker/*"], /\[\[mcp_tools\]\] block 2: "match" starts with "mcp__".*leave it out/],
+  ] as const) {
+    for (const glob of globs) {
+      const path = write("mcp-bad/config.toml", mcp('match = "ok/ok"') + mcp(`match = "${glob}"`));
+      for (const load of [() => loadUserConfig(path), () => loadRepoConfig(path, []), () => loadMcpEntries(path, true), () => loadMcpEntries(path, false)]) {
+        assert.throws(load, (e: unknown) => e instanceof ConfigError && message.test(e.message) && (glob === "*" || !e.message.includes(`"${glob}"`)), glob);
+      }
+    }
+  }
+  for (const [text, message] of [
+    [mcp('skip_keys = ["top-secret"]'), /block 1 needs a "match" string/],
+    [mcp('match = ["top-secret/x"]'), /block 1 needs a "match" string/],
+    [mcp('match = "ok/ok"\nskip_keys = "top-secret"'), /block 1: "skip_keys" must be an array of strings/],
+    [mcp('match = "ok/ok"\ntop-secret = "x"'), /block 1 has a key other than "match", "skip_keys"/],
+    ['mcp_tools = ["top-secret/x"]', /write "mcp_tools" as \[\[mcp_tools\]\] blocks/],
+    ["mcp_tools = true", /write "mcp_tools" as/],
+  ] as const) {
+    const path = write("mcp-bad/config.toml", text);
+    for (const load of [() => loadUserConfig(path), () => loadMcpEntries(path, true)]) {
+      assert.throws(load, (e: unknown) => e instanceof ConfigError && message.test(e.message) && !e.message.includes("top-secret"), text);
+    }
+  }
+});
+
+test("an mcp_tools glob matches a tool by its server and name, in any case, however a name with __ is split", () => {
+  for (const [glob, name] of [
+    ["tracker/*_write", "mcp__tracker__issue_write"],
+    ["tracker/*_write", "mcp__Tracker__Issue_Write"],
+    ["TRACKER/create", "mcp__tracker__create"],
+    ["*_tracker/create", "mcp__plugin_example_tracker__create"],
+    ["wiki/*", "mcp__wiki__a"],
+    ["a__b/c", "mcp__a__b__c"],
+    ["a/b__c", "mcp__a__b__c"],
+    ["a_/b", "mcp__a___b"],
+    ["a/_b", "mcp__a___b"],
+  ] as const) {
+    assert.ok(matchesTool(glob, name), `${glob} ${name}`);
+  }
+  for (const [glob, name] of [
+    ["tracker/*_write", "mcp__tracker__issue_read"],
+    ["tracker/*_write", "mcp__tracker2__issue_write"],
+    ["tracker/*_write", "mcp__my_tracker__issue_write"],
+    ["tracker/create", "mcp__tracker__create_all"],
+    ["tracker/*", "mcp__tracker"],
+    ["tracker/*", "tracker__create"],
+    ["*/create", "Bash"],
+  ] as const) {
+    assert.ok(!matchesTool(glob, name), `${glob} ${name}`);
+  }
+});
+
+test("a glob of stars matches as its regular expression would, and a long one at once", () => {
+  const words = (letters: string, length: number): string[] =>
+    length === 0 ? [""] : words(letters, length - 1).flatMap((w) => [w, ...[...letters].map((c) => w + c)]);
+  const texts = [...new Set(words("ab", 5))];
+  for (const glob of new Set(words("ab*", 5))) {
+    const pattern = new RegExp(`^${glob.replaceAll("*", ".*")}$`);
+    for (const text of texts) assert.equal(matchesStars(glob, text), pattern.test(text), `${glob} ${text}`);
+  }
+  const start = Date.now();
+  assert.equal(matchesStars(`${"*a".repeat(2000)}b`, "a".repeat(10_000)), false);
+  assert.ok(Date.now() - start < 1000, `${Date.now() - start} ms`);
 });

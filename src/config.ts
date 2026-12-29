@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { isBlanketEmail, isBlanketPath, type Rules } from "./checks.ts";
+import { isBlanketEmail, isBlanketPath, matchesStars, type Rules } from "./checks.ts";
 import { readRegular } from "./files.ts";
 import { fold, termPattern } from "./normalize.ts";
 import { parseToml, type TomlDocument } from "./toml.ts";
@@ -152,7 +152,9 @@ export function loadUserConfig(path: string): UserConfig {
     };
   }
   const values = parseFile(path);
-  const lists = allowLists(values, path, ["terms", "allowed_names", "allow_machine_details", "check_local_commits", ...SCOPE_KEYS]);
+  const own = ["terms", "allowed_names", "allow_machine_details", "check_local_commits"];
+  const lists = allowLists(values, path, [...own, ...BLOCK_KEYS]);
+  mcpEntries(values, path, true);
   const terms = stringList(values, "terms", path);
   return {
     terms,
@@ -165,6 +167,8 @@ export function loadUserConfig(path: string): UserConfig {
 }
 
 const SCOPE_KEYS = ["term_exceptions", "scoped_allow"];
+const MCP_KEY = "mcp_tools";
+const BLOCK_KEYS = [...SCOPE_KEYS, MCP_KEY];
 
 // An exception takes the whole term off, however it's written, so `term` may be any spelling that matches what the
 // listed one does.
@@ -189,19 +193,24 @@ function scopedAllow(values: TomlDocument, path: string): Scope[] {
   });
 }
 
-// Every [[key]] block with its remotes. An error names the block by its number, never by what's in it, which can be a
-// private term.
-function scopeBlocks(values: TomlDocument, key: string, keys: string[], path: string) {
+// Every [[key]] block. An error names the block by its number, never by what's in it, which can be a private term.
+function readBlocks(values: TomlDocument, key: string, keys: string[], path: string) {
   const value = values[key] ?? [];
   if (!Array.isArray(value) || value.some((v) => typeof v === "string")) {
     throw new ConfigError(`${path}: write "${key}" as [[${key}]] blocks`);
   }
   return (value as TomlDocument[]).map((block, i) => {
     const at = `${path}: [[${key}]] block ${i + 1}`;
-    if (Object.keys(block).some((k) => k !== "remotes" && !keys.includes(k))) {
-      const names = [...keys, "remotes"].map((k) => `"${k}"`).join(", ");
+    if (Object.keys(block).some((k) => !keys.includes(k))) {
+      const names = keys.map((k) => `"${k}"`).join(", ");
       throw new ConfigError(`${at} has a key other than ${names}; the file's own keys go above its first block`);
     }
+    return { at, block };
+  });
+}
+
+function scopeBlocks(values: TomlDocument, key: string, keys: string[], path: string) {
+  return readBlocks(values, key, [...keys, "remotes"], path).map(({ at, block }) => {
     const remotes = stringList(block, "remotes", at);
     if (remotes.length === 0) throw new ConfigError(`${at} has no "remotes", which name the repositories it's for`);
     remotes.forEach((glob, n) => {
@@ -226,7 +235,60 @@ function remoteGlobProblem(glob: string): string | undefined {
   return undefined;
 }
 
-// A repository's file holds only an allowlist. It's checked in, so a private term in it would be posted.
+// An [[mcp_tools]] block: tools from MCP servers the Claude Code plugin checks, besides the GitHub ones.
+export interface McpEntry {
+  // A glob over "server/tool" names.
+  match: string;
+  // Argument keys left out of the check. Only the user's own file can name any.
+  skipKeys: string[];
+}
+
+function mcpEntries(values: TomlDocument, path: string, own: boolean): McpEntry[] {
+  return readBlocks(values, MCP_KEY, ["match", "skip_keys"], path).map(({ at, block }) => {
+    if (!own && Object.hasOwn(block, "skip_keys")) {
+      throw new ConfigError(`${at}: skip_keys belongs in your own config file, since it leaves out part of the check`);
+    }
+    if (typeof block.match !== "string") throw new ConfigError(`${at} needs a "match" string, as in "tracker/*_write"`);
+    const problem = toolGlobProblem(block.match);
+    if (problem !== undefined) throw new ConfigError(`${at}: "match" ${problem}`);
+    return { match: block.match, skipKeys: stringList(block, "skip_keys", at) };
+  });
+}
+
+// What's wrong with a glob over "server/tool" names, if anything. One that could never match is an error too, since
+// the tool it was meant for would go unchecked without a word.
+function toolGlobProblem(glob: string): string | undefined {
+  if (!/^[\w*-]+\/[\w*-]+$/.test(glob) || glob.includes("**")) {
+    return (
+      `isn't written as server/tool, as in "tracker/*_write": letters, digits, "_" and "-", as in the tool's ` +
+      `mcp__server__tool name, with "*" for any run of them`
+    );
+  }
+  if (/^mcp__/i.test(glob)) return `starts with "mcp__", which isn't part of the server's name; leave it out`;
+  return /[a-z\d]/i.test(glob) ? undefined : "names no server or tool, only wildcards";
+}
+
+// The [[mcp_tools]] blocks of the user's file or a repository's. The rest of the file isn't validated, so a mistake
+// elsewhere in it doesn't stop the calls of a tool no block lists.
+export function loadMcpEntries(path: string, own: boolean): McpEntry[] {
+  return existsSync(path) ? mcpEntries(parseFile(path), path, own) : [];
+}
+
+// Whether a glob takes in a tool, by its mcp__<server>__<tool> name, in any case. A server's or a tool's own name may
+// hold "__", so the name is read every way it can be split.
+export function matchesTool(glob: string, name: string): boolean {
+  const [server, tool] = glob.toLowerCase().split("/") as [string, string];
+  const full = name.toLowerCase();
+  const start = "mcp__".length;
+  if (!full.startsWith("mcp__")) return false;
+  for (let i = full.indexOf("__", start); i >= 0; i = full.indexOf("__", i + 1)) {
+    if (matchesStars(server, full.slice(start, i)) && matchesStars(tool, full.slice(i + 2))) return true;
+  }
+  return false;
+}
+
+// A repository's file holds only an allowlist, and more MCP tools to check. It's checked in, so a private term in it
+// would be posted.
 export function loadRepoConfig(path: string, terms: string[]): RepoConfig {
   const source = readText(path);
   const values = parseText(source, path);
@@ -259,7 +321,8 @@ export function loadRepoConfig(path: string, terms: string[]): RepoConfig {
   }
   // Anyone who can change the repository can change this file, so it can't switch a whole check off.
   // The user's own file can, since it never leaves the machine.
-  const lists = allowLists(values, path, ["exempt_files"]);
+  const lists = allowLists(values, path, ["exempt_files", MCP_KEY]);
+  mcpEntries(values, path, false);
   for (const entry of lists.allowedPaths) {
     if (isBlanketPath(entry)) {
       throw new ConfigError(
@@ -421,6 +484,8 @@ check_local_commits = false
 
 # Blocks for named repositories only. Keep them last: a key below a block belongs to it. Each remote is a
 # "host/owner/repo" glob, and an entry applies only where every remote the text can reach matches.
+# An [[mcp_tools]] block names tools from MCP servers for the Claude Code plugin to check, besides the GitHub ones, by
+# a "server/tool" glob. skip_keys names the arguments to leave out.
 # [[term_exceptions]]
 # term = "example-private-project"
 # remotes = ["*/example-org/example-private-project"]
@@ -429,6 +494,10 @@ check_local_commits = false
 # remotes = ["*/example-org/*"]
 # emails = ["first.last@example.com"]
 # paths = ["~/.config/example-tool"]
+#
+# [[mcp_tools]]
+# match = "tracker/*_write"
+# skip_keys = ["project", "id"]
 `;
 
 function allowLists(values: TomlDocument, path: string, extra: string[]): Allowlists {
@@ -454,7 +523,7 @@ function stringList(values: TomlDocument, key: string, path: string): string[] {
   const value = values[key];
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new ConfigError(`${path}: "${key}" must be an array of strings`);
-  // Only SCOPE_KEYS can hold blocks, and no list is under one.
+  // Only BLOCK_KEYS can hold blocks, and no list is under one.
   return value as string[];
 }
 
@@ -464,7 +533,7 @@ function parseFile(path: string): TomlDocument {
 
 function parseText(source: string, path: string): TomlDocument {
   try {
-    return parseToml(source, SCOPE_KEYS);
+    return parseToml(source, BLOCK_KEYS);
   } catch (e) {
     throw new ConfigError(`${path}: ${(e as Error).message}`);
   }
