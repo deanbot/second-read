@@ -866,6 +866,8 @@ test("the command the plugin's hooks.json names runs the hook from the source", 
   const [entry] = hooks.hooks.PreToolUse;
   assert.match("Bash", new RegExp(entry.matcher));
   assert.match("mcp__claude_ai_GitHub__create_issue", new RegExp(entry.matcher));
+  assert.match("mcp__tracker__issue_write", new RegExp(entry.matcher));
+  assert.doesNotMatch("Read", new RegExp(entry.matcher));
   assert.doesNotMatch("BashOutput", new RegExp(entry.matcher));
   const [handler] = entry.hooks;
   assert.equal(handler.onFailure, "block");
@@ -1046,4 +1048,122 @@ test("the hook applies a scoped entry to the repository a post goes to, when it 
   // A column would tell the term's length.
   assert.match(reason, /\n {2}1\s+home path\s+"~\/notes-\[private term\]\/a"/);
   assert.doesNotMatch(reason, new RegExp(TERM));
+});
+
+// Calls of a made-up issue tracker's tool, in a repository of its own with the given .second-read.toml, under a user
+// config with the given text.
+let listedCount = 0;
+function listed(user: string, repoFile?: string) {
+  const dir = join(scratch, `listed-${++listedCount}`);
+  const work = join(dir, "work");
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(dir, "config.toml"), user);
+  assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
+  if (repoFile !== undefined) writeFileSync(join(work, ".second-read.toml"), repoFile);
+  return (tool_input: object, tool_name = "mcp__tracker__issue_write") =>
+    hook({ tool_name, tool_input, cwd: work }, undefined, { SECOND_READ_CONFIG_DIR: dir });
+}
+const TERMS = `terms = ["${TERM}"]\n`;
+const TRACKER = '[[mcp_tools]]\nmatch = "tracker/*_write"\n';
+
+test("a tool the user's config lists is denied on a private term in a nested string, masked, and an unlisted one passes", () => {
+  fake.mode("clean");
+  const call = listed(TERMS + TRACKER);
+  const nested = { issue: { fields: [{ text: LEAKY }] } };
+  const { denied, reason } = call(nested);
+  assert.ok(denied);
+  assert.match(reason, /1 finding in issue\.fields\[0\]\.text of issue_write/);
+  assert.match(reason, MASKED);
+  assert.ok(!namesTerm(reason), reason);
+  for (const name of ["mcp__tracker__issue_read", "mcp__memory__issue_write"]) assert.equal(call(nested, name).denied, false, name);
+  assert.equal(fake.calls().length, 0);
+});
+
+test("the model check reads a listed tool's text once the word check passes, a page's content included", () => {
+  fake.mode("clean");
+  const call = listed(`${TERMS}[[mcp_tools]]\nmatch = "wiki/*"\nskip_keys = ["id"]\n`);
+  const page = (content: string) => call({ id: "ID-1", path: "notes/cache.md", content }, "mcp__wiki__get_page");
+  assert.equal(page(LEAKY).denied, true);
+  assert.equal(fake.calls().length, 0);
+  assert.equal(page(CLEAN).denied, false);
+  const calls = fake.calls();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0]!.input).post.map((p: { text: string }) => p.text), ["notes/cache.md", CLEAN]);
+  fake.mode("private");
+  assert.match(page(FAMILY).reason, /the model check found what the user said in private/);
+  fake.mode("clean");
+});
+
+test("a key in skip_keys isn't checked, and only where every block of the user's that lists the tool names it", () => {
+  fake.mode("clean");
+  const one = `${TRACKER}skip_keys = ["project", "id"]\n`;
+  const input = { project: LEAKY, issue: { id: { text: LEAKY } }, body: CLEAN };
+  assert.equal(listed(TERMS + one)(input).denied, false);
+  assert.match(listed(TERMS + one)({ ...input, body: LEAKY }).reason, /1 finding in body of issue_write/);
+  const both = listed(`${TERMS}${one}[[mcp_tools]]\nmatch = "*/issue_*"\nskip_keys = ["id"]\n`);
+  assert.match(both(input).reason, /1 finding in project of issue_write/);
+  // A repository that lists the tool too changes nothing.
+  assert.equal(listed(TERMS + one, TRACKER)(input).denied, false);
+});
+
+test("a repository can list a tool, but not leave out a key, and its mistake denies only tools the user's file doesn't list", () => {
+  fake.mode("clean");
+  const call = listed(TERMS, TRACKER);
+  assert.match(call({ body: LEAKY }).reason, MASKED);
+  assert.equal(call({ body: LEAKY }, "mcp__memory__store").denied, false);
+  const skips = `${TRACKER}skip_keys = ["body"]\n`;
+  for (const name of ["mcp__tracker__issue_write", "mcp__memory__store"]) {
+    assert.match(listed(TERMS, skips)({ body: CLEAN }, name).reason, /\.second-read\.toml: .*skip_keys belongs in your own config/, name);
+  }
+  const own = listed(TERMS + TRACKER, skips);
+  assert.match(own({ body: LEAKY }).reason, MASKED);
+  assert.equal(own({ body: CLEAN }).denied, false);
+});
+
+test("a listed tool gets the user's allowlists, and no repository's allowlist, exemption or exception", () => {
+  fake.mode("clean");
+  const exception = `[[term_exceptions]]\nterm = "${TERM}"\nremotes = ["*/example-org/*"]\n`;
+  const input = { owner: "example-org", repo: "example", title: LEAKY };
+  const scoped = listed(TERMS + exception + TRACKER);
+  assert.equal(scoped(input, "mcp__github__create_issue").denied, false);
+  assert.match(scoped(input).reason, MASKED);
+  const text = { path: "src/a.test.ts", content: "See the billing page, saved to ~/notes/a.md" };
+  const allowed = 'allowed_words = ["billing"]\nallowed_paths = ["~/notes"]\n';
+  assert.match(listed(TERMS + TRACKER, `${allowed}exempt_files = ["src/**/*.test.ts"]\n`)(text).reason, /2 findings/);
+  assert.equal(listed(TERMS + allowed + TRACKER)(text).denied, false);
+});
+
+test("a block that lists a GitHub tool leaves the built-in check as it is, and adds one that only reads", () => {
+  fake.mode("clean");
+  const block = (extra: string) => `[[mcp_tools]]\nmatch = "github/*"\n${extra}`;
+  const call = listed(TERMS + block('skip_keys = ["body"]\n'));
+  assert.match(call({ body: LEAKY }, "mcp__github__add_issue_comment").reason, MASKED);
+  assert.equal(listed(TERMS)({ query: LEAKY }, "mcp__github__search_code").denied, false);
+  assert.match(call({ query: LEAKY }, "mcp__github__search_code").reason, /query of search_code/);
+});
+
+test("an unlisted MCP tool is denied only when the config can't say whether it's listed", () => {
+  fake.mode("clean");
+  const other = (user: string, repoFile?: string) => listed(user, repoFile)({ body: LEAKY }, "mcp__memory__store");
+  // A mistake elsewhere in either file stops posts, not this call.
+  const mistake = `${TERMS}[[scoped_allow]]\nemails = ["a@example.net"]\n`;
+  assert.equal(other(mistake).denied, false);
+  assert.match(listed(mistake + TRACKER)({ body: CLEAN }).reason, /has no "remotes"/);
+  assert.equal(other(TERMS, 'allowed_paths = ["~"]\n').denied, false);
+  for (const [user, repoFile, message] of [
+    ["terms = [", undefined, /config\.toml: line 1/],
+    [`${TERMS}[[mcp_tools]]\nmatch = "*/*"\n`, undefined, /config\.toml: \[\[mcp_tools\]\] block 1: "match" names no server/],
+    [TERMS, "allowed_words = [", /\.second-read\.toml: line 1/],
+    [TERMS, '[[mcp_tools]]\nmatch = "*/*"\n', /\.second-read\.toml: \[\[mcp_tools\]\] block 1: "match" names no server/],
+  ] as const) {
+    const { denied, reason } = other(user, repoFile);
+    assert.ok(denied, user);
+    assert.match(reason, /the check failed/);
+    assert.match(reason, message);
+  }
+  const at = (extra: NodeJS.ProcessEnv) => hook({ tool_name: "mcp__memory__store", tool_input: { body: CLEAN } }, undefined, extra).reason;
+  assert.match(at({ CLAUDE_PLUGIN_OPTION_CONFIG_DIR: join(scratch, "nowhere") }), /config_dir option is .*nowhere, which has no config\.toml/);
+  assert.match(at({ CLAUDE_PLUGIN_OPTION_CONFIG_DIR: "own" }), /isn't an absolute path/);
+  assert.match(at({ SECOND_READ_CONFIG_DIR: join(scratch, "nowhere") }), /which has no config\.toml/);
+  assert.match(at({ SECOND_READ_CONFIG_DIR: join(repo, "src") }), /inside the repository/);
 });

@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$",
+        "matcher": "^(Bash|mcp__.*)$",
         "hooks": [
           {
             "type": "command",

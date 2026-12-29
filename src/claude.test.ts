@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { bashPosts, isGithubTool, mcpPosts } from "./claude.ts";
+import { bashPosts, isGithubTool, listedPosts, mcpPosts } from "./claude.ts";
 import { UNKNOWN } from "./shell.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "second-read-claude-"));
@@ -1309,6 +1309,29 @@ test("mcpPosts reads a file's contents as the lines it adds, under its path", ()
       ["files[0].path of push_files", "src/a.test.ts", undefined],
     ],
   );
+});
+
+test("listedPosts reads every string a listed tool is given, but under the keys it leaves out", () => {
+  const input = {
+    owner: "o",
+    id: "ID-1",
+    count: 2,
+    page: { path: "a/b.test.ts", content: "text", id: { deep: "skipped" }, tags: ["x", { ID: "kept" }] },
+  };
+  const posts = listedPosts("mcp__wiki__get_page", input, repo, ["id"]);
+  assert.deepEqual(
+    posts.map((p) => [p.where, p.text]),
+    [
+      ["owner of get_page", "o"],
+      ["page.path of get_page", "a/b.test.ts"],
+      ["page.content of get_page", "text"],
+      ["page.tags[0] of get_page", "x"],
+      ["page.tags[1].ID of get_page", "kept"],
+    ],
+  );
+  // No repository's allowlist, exemption or exception applies.
+  for (const post of posts) assert.deepEqual([post.unsure, post.file, post.to], [true, undefined, undefined]);
+  assert.deepEqual(listedPosts("mcp__wiki__ping", undefined, repo, []), []);
 });
 
 test("a post says which repository it goes to only in a call that's one command, its words written out", () => {
