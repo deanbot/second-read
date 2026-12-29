@@ -16,6 +16,7 @@ import {
   pluginConfigDir,
   USER_FILE_TEMPLATE,
 } from "./config.ts";
+import { escapeRegExp } from "./normalize.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "second-read-config-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -299,6 +300,61 @@ test("an exempt glob matches paths from the top of the repository", () => {
   assert.ok(!exemptMatcher(["*.md"])("docs/a.md"));
   assert.ok(exemptMatcher(["./a+b (1).txt"])("a+b (1).txt"));
   assert.ok(!exemptMatcher([])("a.txt"));
+});
+
+// What a glob means, written as a regular expression.
+function globRegExp(glob: string): RegExp {
+  const trimmed = glob.replace(/^(?:\.?\/)+/, "");
+  const segments = (trimmed === "" || trimmed.endsWith("/") ? trimmed + "**" : trimmed).split("/");
+  const source = segments.map((segment, i) => {
+    const last = i === segments.length - 1;
+    if (segment === "**") return last ? ".*" : "(?:[^/]*/)*";
+    const chars = segment.split("").map((c) => (c === "*" ? "[^/]*" : c === "?" ? "[^/]" : escapeRegExp(c)));
+    return chars.join("") + (last ? "" : "/");
+  });
+  return new RegExp(`^${source.join("")}$`, "u");
+}
+
+test("an exempt glob matches the same paths as its regular expression", () => {
+  // Every glob of up to three of these segments, and every path of up to three of those names.
+  const upToThree = (parts: string[]) => {
+    const two = parts.flatMap((a) => parts.map((b) => `${a}/${b}`));
+    return [...parts, ...two, ...two.flatMap((a) => parts.map((b) => `${a}/${b}`))];
+  };
+  const globs = upToThree(["", "a", "*", "?", "**", "***", "*a", "a**b", "*.?", "\u{1f600}", "\ud83d*"]);
+  const paths = upToThree(["", "a", "ab", "a.b", "\n", "a\u2028", "\u{1f600}"]);
+  const wrong: string[] = [];
+  let matched = 0;
+  for (const glob of globs) {
+    const exempt = exemptMatcher([glob]);
+    const re = globRegExp(glob);
+    for (const path of paths) {
+      const expected = re.test(path);
+      if (expected) matched++;
+      if (exempt(path) !== expected) wrong.push(JSON.stringify([glob, path]));
+    }
+  }
+  assert.deepEqual(wrong.slice(0, 10), []);
+  assert.ok(matched > 10_000, `${matched} matched`);
+});
+
+test("an exempt glob of many wildcards matches a long path within a time limit", () => {
+  const name = "a".repeat(2000);
+  const folders = "a/".repeat(1000);
+  const cases: [string, string][] = [
+    ["*a".repeat(50) + "b", name],
+    ["*".repeat(100) + "b", name],
+    ["**/a/".repeat(50) + "b", folders],
+    ["**/*a*/".repeat(30) + "b", folders],
+  ];
+  const start = performance.now();
+  for (const [glob, path] of cases) {
+    const exempt = exemptMatcher([glob]);
+    assert.equal(exempt(path), false, glob);
+    assert.equal(exempt(path + "b"), true, glob);
+  }
+  const took = performance.now() - start;
+  assert.ok(took < 2000, `took ${Math.round(took)} ms`);
 });
 
 test("the user's own file can allow anything, since it never leaves the machine", () => {

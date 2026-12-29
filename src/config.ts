@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { isBlanketEmail, isBlanketPath, type Rules } from "./checks.ts";
 import { readRegular } from "./files.ts";
-import { escapeRegExp, fold, termPattern } from "./normalize.ts";
+import { fold, termPattern } from "./normalize.ts";
 import { parseToml, type TomlDocument } from "./toml.ts";
 
 export const USER_FILE = "config.toml";
@@ -292,20 +292,52 @@ export function loadRepoConfig(path: string, terms: string[]): RepoConfig {
 // folders, and a glob ending in "/" takes in everything under that folder. Case counts, as it does in git.
 export function exemptMatcher(globs: string[]): (file: string) => boolean {
   if (globs.length === 0) return () => false;
-  const patterns = globs.map((glob) => {
-    const segments = globSegments(glob);
-    let source = "";
-    segments.forEach((segment, i) => {
-      const last = i === segments.length - 1;
-      if (segment === "**") source += last ? ".*" : "(?:[^/]*/)*";
-      else {
-        source += segment.split("").map((c) => (c === "*" ? "[^/]*" : c === "?" ? "[^/]" : escapeRegExp(c))).join("");
-        if (!last) source += "/";
-      }
-    });
-    return new RegExp(`^${source}$`, "u");
+  const compiled = globs.map(globSteps);
+  return (file) => {
+    const path = [...file];
+    return compiled.some((steps) => matchesSteps(steps, path));
+  };
+}
+
+// A glob as steps, each a character to match as it is or a wildcard: "*", "?", "**/" for any number of folders, or
+// "**" for the rest of the path. "**" is one only as a whole segment; elsewhere it's "*" twice.
+function globSteps(glob: string): string[] {
+  const segments = globSegments(glob);
+  return segments.flatMap((segment, i) => {
+    const last = i === segments.length - 1;
+    if (segment === "**") return [last ? "**" : "**/"];
+    return last ? [...segment] : [...segment, "/"];
   });
-  return (file) => patterns.some((re) => re.test(file));
+}
+
+// Whether the steps take in the whole path, given as its characters. `ends` holds every place in the path the steps so
+// far can end, in order and each once, so a step reads the path through at most once.
+function matchesSteps(steps: string[], path: string[]): boolean {
+  let ends = [0];
+  for (const step of steps) {
+    const next: number[] = [];
+    if (step === "**/") {
+      const before = new Set(ends);
+      for (let i = ends[0]!; i <= path.length; i++) if (before.has(i) || path[i - 1] === "/") next.push(i);
+    } else if (step === "*" || step === "**") {
+      // The rest of a path stops at a line break, which "*" takes in.
+      const stop = step === "*" ? /\// : /[\n\r\u2028\u2029]/;
+      let read = -1;
+      for (const end of ends) {
+        // An earlier end's run already went past this one.
+        if (end <= read) continue;
+        for (read = end; read < path.length && !stop.test(path[read]!); read++) next.push(read);
+        next.push(read);
+      }
+    } else {
+      for (const end of ends) {
+        if (end < path.length && (step === "?" ? path[end] !== "/" : path[end] === step)) next.push(end + 1);
+      }
+    }
+    if (next.length === 0) return false;
+    ends = next;
+  }
+  return ends.at(-1) === path.length;
 }
 
 // A glob made only of wildcards and dots, such as "**", "**/?*" or "**/*.*", which leaves pre-push next to no added
