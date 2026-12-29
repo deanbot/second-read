@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkTerms } from "./checks.ts";
 import { fakeClaude, transcript } from "./fake-claude.test.ts";
+import { MACHINE_POSTS, NO_MACHINE_DETAIL } from "./machine-posts.test.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cli = join(root, "dist", "cli.js");
@@ -85,6 +86,23 @@ test("the hook denies a gh post with a private term, and lets the same post with
   assert.match(denied.reason, /\n {2}1\s+private term\s+"Moves the cache, so \[private term\] can share it\."/);
   assert.doesNotMatch(denied.reason, new RegExp(TERM));
   assert.deepEqual(hook(bash(command(CLEAN))), { denied: false, reason: "" });
+});
+
+test("the hook refuses a detail of the author's machine in a body and in a comment, and says how to rewrite it", () => {
+  const posts = [
+    (text: string) => bash(`gh pr create --title "Move the cache" --body "${text}"`),
+    (text: string) => bash(`gh pr comment 5 --body "${text}"`),
+    (text: string) => bash(`gh pr review 5 --comment --body "${text}"`),
+  ];
+  for (const post of posts) {
+    for (const [text, detail] of MACHINE_POSTS) {
+      const { reason } = hook(post(text));
+      assert.match(reason, new RegExp(`machine detail +"[^"]*${detail}"`), text);
+      assert.match(reason, /drop the number, or name only the measurement target's chip and memory/);
+    }
+    assert.equal(hook(post(NO_MACHINE_DETAIL)).denied, false);
+  }
+  assert.doesNotMatch(hook(posts[0]!(LEAKY)).reason, /drop the number/);
 });
 
 test("the hook checks gh api posts, such as a reply to an inline review comment", () => {
@@ -925,7 +943,7 @@ test("a config_dir with no config.toml, or that isn't absolute, refuses every po
 const namesTerm = (text: string) =>
   checkTerms(text, {
     identity: { user: "", home: "/nonexistent", host: "", tempDirs: [], emails: [] },
-    rules: { terms: [TERM], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], userAllowedEmails: [] },
+    rules: { terms: [TERM], allowedWords: [], allowedEmails: [], allowedPaths: [], allowedNames: [], userAllowedEmails: [], allowMachineDetails: false },
   }).length > 0;
 
 test("no reason the hook gives names a private term, wherever the term turns up", () => {

@@ -119,6 +119,7 @@ test("a missing user file is an empty config", () => {
     allowedEmails: [],
     allowedPaths: [],
     allowedNames: [],
+    allowMachineDetails: false,
     checkLocalCommits: false,
     scopes: [],
   });
@@ -136,6 +137,7 @@ test("the user file holds terms and allowlists", () => {
     allowedEmails: ["*@example.org"],
     allowedPaths: ["~/src"],
     allowedNames: ["juniper"],
+    allowMachineDetails: false,
     checkLocalCommits: false,
     scopes: [],
   });
@@ -157,6 +159,19 @@ test("check_local_commits is a boolean in the user's own file, and off unless se
 test("allowed names belong in the user's own file, never a repository's", () => {
   const path = write("repo-names/.second-read.toml", 'allowed_names = ["juniper"]\n');
   assert.throws(() => loadRepoConfig(path, []), /allowed_names belongs in your own config file/);
+});
+
+test("allow_machine_details is a boolean in the user's own file, off unless set, and an error in a repository's", () => {
+  assert.equal(loadUserConfig(write("machine-on/config.toml", "allow_machine_details = true\n")).allowMachineDetails, true);
+  assert.equal(loadUserConfig(write("machine-off/config.toml", "allow_machine_details = false\n")).allowMachineDetails, false);
+  assert.throws(
+    () => loadUserConfig(write("machine-bad/config.toml", 'allow_machine_details = "yes"\n')),
+    /"allow_machine_details" must be true or false/,
+  );
+  for (const value of ["true", "false"]) {
+    const path = write("machine-repo/.second-read.toml", `allow_machine_details = ${value}\n`);
+    assert.throws(() => loadRepoConfig(path, []), /allow_machine_details belongs in your own config file/, value);
+  }
 });
 
 test("the init template parses, and has no terms", () => {
@@ -219,6 +234,7 @@ test("rules join both allowlists and take terms and allowed names from the user 
     allowedEmails: ["b"],
     allowedPaths: ["c"],
     allowedNames: ["g"],
+    allowMachineDetails: true,
     checkLocalCommits: false,
     scopes: [],
   };
@@ -230,6 +246,7 @@ test("rules join both allowlists and take terms and allowed names from the user 
     allowedPaths: ["c", "f"],
     allowedNames: ["g"],
     userAllowedEmails: ["b"],
+    allowMachineDetails: true,
   });
 });
 
